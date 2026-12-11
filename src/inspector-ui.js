@@ -871,6 +871,18 @@ export function createInspector(ctx) {
     undo: undoImmediate,
     getParts: () => parts,
     refresh: () => { parts = inspectSource(codeEditor.value); renderPanel(true); },
+    // Resynchronisation après une modification écrite hors du panneau (gizmo) :
+    // les offsets changent avec le code, et les valeurs affichées doivent suivre.
+    setOutlineVisible: (v) => { if (v) showOutline(); else hideOutline(); },
+    refreshFromCode: (code) => {
+      // `code` est le code PROPOSÉ (pendant un glissement, l'éditeur contient
+      // encore l'état de départ) : on analyse celui-là.
+      const src = typeof code === 'string' ? code : codeEditor.value;
+      parts = inspectSource(src);
+      if (!selected) return;
+      panelKey = null;          // force la reconstruction du DOM
+      renderPanel(true);
+    },
     hideHint: hideEmptyHint,
   };
 }

@@ -100,7 +100,18 @@ let historyTimer   = null;
 
 let gizmoPreview = null;   // { name, nodes, base: Map<mesh, Matrix4> }
 
-function previewTransform(code) {
+/** Pose une matrice monde sur un maillage, quel que soit son parent. */
+function applyWorldMatrix(node, worldMatrix) {
+  const parent = node.parent;
+  if (parent) parent.updateWorldMatrix(true, false);
+  const local = parent
+    ? new THREE.Matrix4().copy(parent.matrixWorld).invert().multiply(worldMatrix)
+    : worldMatrix.clone();
+  local.decompose(node.position, node.quaternion, node.scale);
+  node.updateMatrix();
+}
+
+function previewTransform(code, info) {
   const name = inspector?.getSelected();
   if (!currentMesh || !name) return;
 
@@ -118,8 +129,8 @@ function previewTransform(code) {
     gizmoPreview = { name, nodes, base };
   }
 
-  // Retour à l'état de départ (Échap, ou rien n'a bougé) : on restaure.
-  if (code === null) {
+  // Retour à l'état de départ (Échap, ou relâchement) : on restaure.
+  if (code === null || !info) {
     for (const n of gizmoPreview.nodes) {
       const m = gizmoPreview.base.get(n);
       if (m) applyWorldMatrix(n, m);
@@ -129,68 +140,34 @@ function previewTransform(code) {
     return;
   }
 
-  // On compare le code du glissement au code d'origine : le delta donne la
-  // transformation à appliquer, sans réévaluer le modèle.
-  const before = findPartAssignments(codeEditor.value).find((p) => p.name === name);
-  const after = findPartAssignments(code).find((p) => p.name === name);
-  if (!before || !after) return;
-  const t0 = readTransform(codeEditor.value, before);
-  const t1 = readTransform(code, after);
+  // Le gizmo fournit directement la transformation voulue et le pivot, dans
+  // le repère Three.js : plus aucune relecture du code, donc plus aucun risque
+  // d'erreur de repère entre millimètres Sculta (Z-haut) et mètres Three
+  // (Y-haut).
+  const { start, target, pivotThree } = info;
+  const d = {
+    position: target.position.map((v, i) => v - start.position[i]),
+    rotation: target.rotation.map((v, i) => v - start.rotation[i]),
+    scale: target.scale.map((v, i) => (start.scale[i] ? v / start.scale[i] : 1)),
+  };
 
-  const dPos = t1.position.map((v, i) => (v - t0.position[i]) / 1000);   // mm → m
-  const dRot = t1.rotation.map((v, i) => v - t0.rotation[i]);
-  const dScale = t1.scale.map((v, i) => (t0.scale[i] ? v / t0.scale[i] : v));
-
-  // Pivot de l'aperçu : le centre RÉEL de la géométrie (le centre de la boîte
-  // englobante du mesh), et non la position lue dans le code. Pour une pièce
-  // issue d'un `def`, ou dont la géométrie a été décalée par un `z0`, les deux
-  // diffèrent et la rotation partirait de travers.
-  const pivot = new THREE.Vector3();
-  {
-    const bb = new THREE.Box3();
-    for (const n of gizmoPreview.nodes) {
-      if (!n.geometry) continue;
-      n.updateWorldMatrix(true, false);
-      if (!n.geometry.boundingBox) n.geometry.computeBoundingBox();
-      bb.union(new THREE.Box3().copy(n.geometry.boundingBox).applyMatrix4(n.matrixWorld));
-    }
-    if (!bb.isEmpty()) bb.getCenter(pivot);
-    else pivot.set(t0.position[0] / 1000, t0.position[1] / 1000, t0.position[2] / 1000);
-  }
-  // Trois rotations élémentaires post-multipliées, dans l'ordre X → Y → Z :
-  // c'est la composition du moteur (chaque `rot()` tourne l'objet construit).
   const R = new THREE.Matrix4().identity()
-    .multiply(new THREE.Matrix4().makeRotationX(THREE.MathUtils.degToRad(dRot[0])))
-    .multiply(new THREE.Matrix4().makeRotationY(THREE.MathUtils.degToRad(dRot[1])))
-    .multiply(new THREE.Matrix4().makeRotationZ(THREE.MathUtils.degToRad(dRot[2])));
-  const S = new THREE.Matrix4().makeScale(dScale[0], dScale[1], dScale[2]);
-  const toPivot = new THREE.Matrix4().makeTranslation(-pivot.x, -pivot.y, -pivot.z);
-  const backPivot = new THREE.Matrix4().makeTranslation(pivot.x, pivot.y, pivot.z);
-  const translate = new THREE.Matrix4().makeTranslation(dPos[0], dPos[1], dPos[2]);
+    .multiply(new THREE.Matrix4().makeRotationX(THREE.MathUtils.degToRad(d.rotation[0])))
+    .multiply(new THREE.Matrix4().makeRotationY(THREE.MathUtils.degToRad(-d.rotation[1])))
+    .multiply(new THREE.Matrix4().makeRotationZ(THREE.MathUtils.degToRad(d.rotation[2])));
+  const S = new THREE.Matrix4().makeScale(d.scale[0], d.scale[2], d.scale[1]);
+  const toPivot = new THREE.Matrix4().makeTranslation(-pivotThree.x, -pivotThree.y, -pivotThree.z);
+  const backPivot = new THREE.Matrix4().makeTranslation(pivotThree.x, pivotThree.y, pivotThree.z);
+  const T = new THREE.Matrix4().makeTranslation(d.position[0] / 1000, d.position[2] / 1000, -d.position[1] / 1000);
 
-  // Même ordre que le moteur : rotation autour du centre, puis échelle, puis
-  // déplacement.
-  const world = translate.multiply(backPivot).multiply(S).multiply(R).multiply(toPivot);
+  const world = T.multiply(backPivot).multiply(S).multiply(R).multiply(toPivot);
 
   for (const n of gizmoPreview.nodes) {
     const m0 = gizmoPreview.base.get(n);
     if (!m0) continue;
     applyWorldMatrix(n, world.clone().multiply(m0));
   }
-  // L'aperçu est affiché hors de la boucle de rendu : on redessine tout de
-  // suite, sinon le modèle semble figé jusqu'au relâchement.
   renderer?.render(scene, camera);
-}
-
-/** Pose une matrice monde sur un maillage, quel que soit son parent. */
-function applyWorldMatrix(node, worldMatrix) {
-  const parent = node.parent;
-  if (parent) parent.updateWorldMatrix(true, false);
-  const local = parent
-    ? new THREE.Matrix4().copy(parent.matrixWorld).invert().multiply(worldMatrix)
-    : worldMatrix.clone();
-  local.decompose(node.position, node.quaternion, node.scale);
-  node.updateMatrix();
 }
 
 // ---------------------------------------------------------------------------
@@ -1180,9 +1157,16 @@ async function main() {
     // du code, et l'historique mémorise l'état d'AVANT le glissement.
     onCodeChange: (code) => inspector.setSource(code, { keepHistory: true }),
     rememberBefore: (code) => rememberState(code),
+    onLiveRefresh: (code) => {
+      // Pendant le glissement, l'éditeur contient encore l'état de départ : on
+      // donne donc le code proposé directement à l'analyseur. `setSource`
+      // ferait un aller-retour inutile et lirait le mauvais texte.
+      inspector.refreshFromCode(code);
+    },
+    onOutline: (v) => inspector.setOutlineVisible(v === 'show'),
     // Aperçu immédiat : le GLB n'est réévalué qu'au relâchement, donc le
     // glissement reste fluide même sur un modèle de 58 pièces.
-    onPreview: (code) => previewTransform(code),
+    onPreview: (code, info) => previewTransform(code, info),
     onApply: (code, opts) => applyLiveEdit(code, opts),
     status: (kind, text) => setStatus(kind === 'error' ? 'error' : 'ready', text),
   });

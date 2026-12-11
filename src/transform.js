@@ -341,6 +341,30 @@ export function appendOps(code, partName, ops) {
 }
 
 /**
+ * Opérations qui placent l'objet à la position ABSOLUE `position` (mm).
+ *
+ * On écrit la position voulue, jamais un delta : le moteur applique `move` en
+ * dernier, donc c'est exact, et un delta recalculé à chaque pixel finit par
+ * dériver — c'est ce qui faisait « partir l'objet très loin ».
+ */
+export function moveOps(position, opts = {}) {
+  const p = position || [0, 0, 0];
+  if (isIdentityValue('move', p) && !opts.keepZero) return [];
+  return [opText('move', p)];
+}
+
+/**
+ * Opérations qui déplacent l'objet d'un VECTEUR exprimé en mm Sculta.
+ * Utilisé pour les gestes contraints à un plan (Maj + glissement) : on y
+ * calcule un delta libre, qu'on ajoute à la position courante.
+ */
+export function translateOps(delta) {
+  const d = delta || [0, 0, 0];
+  if (isIdentityValue('move', d)) return [];
+  return [opText('move', d)];
+}
+
+/**
  * Opérations qui tournent un objet sur place autour de `pivot` (son centre).
  * S'appliquent telles quelles à la fin de n'importe quelle chaîne.
  */

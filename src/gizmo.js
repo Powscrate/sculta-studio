@@ -1,55 +1,62 @@
 /**
- * Sculta Studio — Poignées de transformation dans la vue 3D
+ * Sculta Studio — Poignées de transformation « à la Blender »
  *
- * Un gizmo « léger », dans l'esprit de Blender mais sans sa complexité :
- *   • trois modes choisis dans la barre :  ⟥ déplacer · ⟳ tourner · ⤢ redimensionner
- *   • des poignées directement sur l'objet, projetées à l'écran ;
- *   • un glissement modifie le code Sculta (donc l'historique et l'inspecteur
- *     restent la source de vérité) ;
- *   • Maj = contraindre à un axe, Alt = pas discret (10 en déplacement, 15° en
- *     rotation, 0,1 en échelle), Échap = annuler le glissement en cours.
+ * Principes, appris à la dure sur la version précédente :
  *
- * L'overlay est en DOM (pas de raycasting Three.js sur des meshes de gizmo) :
- * c'est plus léger, plus net, et cela garde la vue 3D libre pour l'orbite.
+ *  1. REPÈRE UNIQUE. Sculta est en mm/Z-haut, Three.js en m/Y-haut. Toutes les
+ *     conversions passent par `axes.js`. Confondre les deux faisait partir les
+ *     objets « très loin ».
+ *  2. VRAIE 3D, PAS DE PIXELS. Déplacer = intersection rayon/droite de l'axe.
+ *     Tourner/redimensionner = intersection rayon/plan, puis angle ou rapport.
+ *     Aucune conversion « pixels par mètre » approximative.
+ *  3. VALEURS ABSOLUES. Le glissement écrit la position / l'angle / l'échelle
+ *     VISÉS (recalculés depuis l'état de départ), jamais un cumul de deltas.
+ *  4. UN SEUL AXE MIS EN AVANT. La poignée sous le curseur devient le geste en
+ *     cours ; les autres s'effacent. Comme dans Blender, on ne se demande
+ *     jamais quel axe on tient.
+ *  5. MAJ = PLAN. En déplacement, Maj contraint au plan perpendiculaire à la
+ *     caméra (geste libre, très intuitif). Sans Maj, on suit l'axe.
  */
 
 import * as THREE from 'three';
 import {
-  readTransform, rotationOps, scaleOps, appendOps, roundTransform, opText, compactOps,
+  readTransform, moveOps, translateOps, rotationOps, scaleOps,
+  appendOps, roundTransform, opText, compactOps,
 } from './transform.js';
 import { findPartAssignments } from './inspector.js';
+import { scultaToThree, threeToSculta, AXIS_THREE, AXIS_COLOR } from './axes.js';
+import { axisParam, planeHit, signedAngle, scaleRatio, snapValue } from './gizmo-math.js';
 
 const AXES = ['x', 'y', 'z'];
-const COLORS = { x: '#f0605d', y: '#5ddc7a', z: '#5b9cff' };
 const MODES = ['move', 'rotate', 'scale'];
-
-/** Modes unitaires : ordre d'application et libellé affiché. */
 const MODE_LABEL = { move: 'Déplacer', rotate: 'Tourner', scale: 'Redimensionner' };
+const MODE_HINT = {
+  move: 'Glissez un axe · Maj = plan libre',
+  rotate: 'Glissez un axe · Alt = 15°',
+  scale: 'Glissez un axe · Alt = pas de 0,1',
+};
 
 export function createGizmo(ctx) {
   const {
-    getScene, getCamera, getRenderer, getControls, getMesh,
-    getSelectedPart,      // () => { name, part } | null
-    getPartNodes,         // (name) => THREE.Object3D[]
-    getCode,              // () => string
-    codeEditor,           // textarea du code
-    onCodeChange,         // (code) => void — resynchronise l'inspecteur
-    rememberBefore,       // (code) => void — pousse l'état d'avant dans l'historique
-    onApply,              // async (code, opts) => void
-    onPreview,            // (code) => void — rendu optimiste pendant le glissement
-    onSession,            // (code, opts) => void — après validation moteur
+    getCamera, getControls, getMesh,
+    getSelectedPart,
+    getCode, codeEditor,
+    onCodeChange, rememberBefore, onApply, onPreview, onLiveRefresh,
+    onOutline,          // ('hide'|'show') — liseré de sélection
     status,
   } = ctx;
 
-  const controls = getControls();          // OrbitControls de la vue 3D
   const canvas = document.getElementById('preview-canvas');
   const wrap = document.getElementById('preview-wrap');
-  if (!canvas || !wrap) return { bind() {}, sync() {}, setMode() {}, getMode: () => 'move' };
+  if (!canvas || !wrap) return { sync() {}, setMode() {}, getMode: () => 'move', frame() {} };
 
-  // --- overlay DOM ---------------------------------------------------------
+  const controls = getControls();
+
+  // -------------------------------------------------------------------------
+  // Overlay DOM
+  // -------------------------------------------------------------------------
   const overlay = document.createElement('div');
   overlay.className = 'gizmo';
-  overlay.setAttribute('aria-hidden', 'false');
   wrap.appendChild(overlay);
 
   const modeBar = document.createElement('div');
@@ -63,28 +70,29 @@ export function createGizmo(ctx) {
   readout.hidden = true;
   wrap.appendChild(readout);
 
+  const hint = document.createElement('div');
+  hint.className = 'gizmo-hint';
+  hint.hidden = true;
+  wrap.appendChild(hint);
+
   let mode = 'move';
-  let active = false;         // gizmo visible
-  let screenPoint = null;     // centre projeté (px canvas)
-  let transform = null;       // état lu du code
-  let hoveredAxis = null;
-  let dragging = null;        // état du glissement en cours
-  let space = 1000;           // taille de l'objet sur l'écran (px), pour l'échelle
+  let active = false;
+  let dragging = null;
+  let hovered = null;
+  let transform = null;
 
   const raycaster = new THREE.Raycaster();
-  const pointer = new THREE.Vector2();
+  const ndc = new THREE.Vector2();
 
   // -------------------------------------------------------------------------
-  // Modes
+  // Mode
   // -------------------------------------------------------------------------
   for (const m of MODES) {
     const btn = document.createElement('button');
     btn.type = 'button';
     btn.className = 'gizmo-mode';
     btn.dataset.mode = m;
-    btn.title = {
-      move: 'Déplacer (G)', rotate: 'Tourner (R)', scale: 'Redimensionner (S)',
-    }[m];
+    btn.title = `${MODE_LABEL[m]} (${m === 'move' ? 'G' : m === 'rotate' ? 'R' : 'S'})`;
     btn.setAttribute('aria-label', MODE_LABEL[m]);
     btn.innerHTML = {
       move: '<svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M8 1.5v13M1.5 8h13M8 1.5 6 3.8M8 1.5 10 3.8M8 14.5 6 12.2M8 14.5 10 12.2M1.5 8 3.8 6M1.5 8 3.8 10M14.5 8 12.2 6M14.5 8 12.2 10"/></svg>',
@@ -94,18 +102,17 @@ export function createGizmo(ctx) {
     btn.addEventListener('click', () => setMode(m));
     modeBar.appendChild(btn);
   }
-  // Le mode par défaut doit apparaître sélectionné dès l'ouverture du panneau.
   for (const btn of modeBar.children) btn.classList.toggle('active', btn.dataset.mode === mode);
 
   function setMode(m) {
-    if (!MODES.includes(m)) return;
+    if (!MODES.includes(m) || m === mode) return;
     mode = m;
     for (const btn of modeBar.children) btn.classList.toggle('active', btn.dataset.mode === m);
-    drawHandles();
+    lastKey = '';
+    draw();
     status?.('ready', `Mode ${MODE_LABEL[m].toLowerCase()}`);
   }
 
-  // Raccourcis clavier : G, R, S — uniquement quand le canvas a le focus.
   canvas.addEventListener('keydown', (e) => {
     if (e.metaKey || e.ctrlKey || e.altKey) return;
     const k = e.key.toLowerCase();
@@ -115,18 +122,21 @@ export function createGizmo(ctx) {
   });
 
   // -------------------------------------------------------------------------
-  // Projection
+  // Mesure de l'objet
   // -------------------------------------------------------------------------
 
-  /**
-   * Boîte englobante des mailles d'une pièce, en coordonnées MONDE Three.js.
-   *
-   * Attention : `Box3.expandByObject` utilise la matrice monde des nœuds, qui
-   * peut être périmée (le GLB est rechargé à chaque évaluation). On force donc
-   * la mise à jour des matrices avant de mesurer, sinon le cadre et le centre
-   * du gizmo dérivent par rapport au modèle affiché.
-   */
-  function nodesBox(nodes) {
+  function partNodes(name) {
+    const out = [];
+    getMesh()?.traverse((c) => {
+      if (!c.isMesh) return;
+      const n = c.name || '';
+      if (n === name || n.startsWith(name + '.') || n.startsWith(name + '_mesh')) out.push(c);
+    });
+    return out;
+  }
+
+  /** Boîte monde (Three, mètres) d'une liste de mailles. */
+  function worldBox(nodes) {
     const box = new THREE.Box3();
     const tmp = new THREE.Box3();
     for (const n of nodes) {
@@ -139,129 +149,104 @@ export function createGizmo(ctx) {
     return box;
   }
 
-  /** Projette un point monde (mètres) en pixels dans le canvas. */
-  function project(vec3) {
-    const v = vec3.clone().project(getCamera());
+  function project(v3) {
+    const p = v3.clone().project(getCamera());
     const rect = canvas.getBoundingClientRect();
-    return {
-      x: (v.x * 0.5 + 0.5) * rect.width,
-      y: (-v.y * 0.5 + 0.5) * rect.height,
-      z: v.z,
-    };
+    return { x: (p.x * 0.5 + 0.5) * rect.width, y: (-p.y * 0.5 + 0.5) * rect.height, z: p.z };
   }
 
-  /** Rayon écran → point sur le plan passant par `origin` et face à la caméra. */
-  function planePoint(clientX, clientY, origin) {
+  /** Rayon monde depuis des coordonnées client. */
+  function rayFromEvent(e) {
     const rect = canvas.getBoundingClientRect();
-    pointer.x = ((clientX - rect.left) / rect.width) * 2 - 1;
-    pointer.y = -((clientY - rect.top) / rect.height) * 2 + 1;
-    raycaster.setFromCamera(pointer, getCamera());
-    const normal = getCamera().getWorldDirection(new THREE.Vector3()).negate();
-    const plane = new THREE.Plane().setFromNormalAndCoplanarPoint(normal, origin);
-    const hit = new THREE.Vector3();
-    return raycaster.ray.intersectPlane(plane, hit) ? hit : null;
-  }
-
-  // -------------------------------------------------------------------------
-  // Rendu des poignées
-  // -------------------------------------------------------------------------
-
-  function clearHandles() {
-    overlay.innerHTML = '';
-  }
-
-  /** Calcule l'état affiché : centre écran, axes projetés, échelle des bras. */
-  function measure() {
-    const sel = getSelectedPart();
-    if (!sel) return null;
-    const nodes = getPartNodes(sel.name);
-    if (!nodes.length) return null;
-    getMesh()?.updateMatrixWorld(true);
-    const box = nodesBox(nodes);
-    if (box.isEmpty()) return null;
-
-    const center = box.getCenter(new THREE.Vector3());     // mètres
-    const size = box.getSize(new THREE.Vector3());
-    const centerPx = project(center);
-    if (centerPx.z > 1) return null;                       // derrière la caméra
-    // Hors champ : inutile de dessiner un gizmo collé au bord (le cadre reste
-    // visible, ce qui suffit à repérer l'objet).
-    const rw = canvas.clientWidth;
-    const rh = canvas.clientHeight;
-    if (centerPx.x < -40 || centerPx.x > rw + 40 || centerPx.y < -40 || centerPx.y > rh + 40) return null;
-
-    // Rayon écran : combien de pixels pour 1 mètre au niveau de l'objet ?
-    const edgePx = project(center.clone().add(new THREE.Vector3(size.x / 2, 0, 0)));
-    const pxPerMeter = Math.max(Math.hypot(edgePx.x - centerPx.x, edgePx.y - centerPx.y), 8) / Math.max(size.x / 2, 1e-6);
-
-    // Bras : proportionnels à l'objet à l'écran, bornés pour rester utilisables.
-    const radiusPx = Math.max(28, Math.min(90, Math.hypot(...Object.values(size)) * pxPerMeter * 0.28));
-    return { box, center, size, centerPx, pxPerMeter, radiusPx };
+    ndc.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
+    ndc.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
+    raycaster.setFromCamera(ndc, getCamera());
+    const { origin, direction } = raycaster.ray;
+    return { origin: [origin.x, origin.y, origin.z], dir: [direction.x, direction.y, direction.z] };
   }
 
   /**
-   * Extrémités des trois axes, en pixels.
-   *
-   * On part de la BOÎTE RÉELLE de l'objet (déjà tournée par le moteur) et on
-   * projette ses arêtes : c'est la seule façon d'obtenir des poignées qui
-   * collent à l'objet affiché. Reconstruire les axes depuis les angles serait
-   * fragile (ordre des rotations, échelles négatives, transformations dans un
-   * `def`…).
+   * Géométrie d'affichage : centre, boîte et longueur des bras.
+   * Les bras ont une longueur écran constante, ce qui les rend saisissables
+   * quelle que soit la taille de l'objet.
    */
-  function axisEnds(m, t) {
-    const box = m.box;
-    const c = m.center;
-    const sx = box.max.x - box.min.x;
-    const sy = box.max.y - box.min.y;
-    const sz = box.max.z - box.min.z;
+  function measure() {
+    const sel = getSelectedPart();
+    if (!sel) return null;
+    const nodes = partNodes(sel.name);
+    if (!nodes.length) return null;
+    getMesh()?.updateMatrixWorld(true);
+    const box = worldBox(nodes);
+    if (box.isEmpty()) return null;
 
-    // Point « positif » de chaque axe, pris au milieu de la face +X/+Y/+Z.
-    const anchors = {
-      x: new THREE.Vector3(box.max.x, c.y, c.z),
-      y: new THREE.Vector3(c.x, box.max.y, c.z),
-      z: new THREE.Vector3(c.x, c.y, box.max.z),
-    };
-    const centerPx = project(c);
+    const center = box.getCenter(new THREE.Vector3());
+    const centerPx = project(center);
+    if (centerPx.z > 1) return null;
+
+    // Rayon écran : on projette un point décalé d'un dixième de la taille.
+    const size = box.getSize(new THREE.Vector3());
+    const unit = Math.max(size.x, size.y, size.z) * 0.5 || 0.1;
+    const edge = project(center.clone().add(new THREE.Vector3(unit, 0, 0)));
+    const pxPerUnit = Math.max(Math.hypot(edge.x - centerPx.x, edge.y - centerPx.y), 6) / unit;
+
+    const arm = Math.max(46, Math.min(96, 46 + pxPerUnit * unit * 0.22));
+    return { box, center, centerPx, pxPerUnit, arm, nodes, size };
+  }
+
+  /** Extrémités écran des trois axes, orientées selon la rotation de l'objet. */
+  function axisEnds(m, t) {
+    const center = m.center;
     const out = {};
+    const rotMatrix = rotationToThreeMatrix((t && t.rotation) || [0, 0, 0]);
+
     for (const a of AXES) {
-      const tipPx = project(anchors[a]);
-      let dx = tipPx.x - centerPx.x;
-      let dy = tipPx.y - centerPx.y;
+      // Direction de l'axe dans le repère Sculta, tournée par la rotation de
+      // l'objet, puis convertie dans le repère Three.
+      // Attention : `multiply` modifie le vecteur en place. AXIS_THREE est une
+      // constante partagée — on la copie, sinon la deuxième image part dans le
+      // décor (et les axes deviennent n'importe quoi).
+      const dirWorld = AXIS_THREE[a].clone().applyMatrix4(rotMatrix).normalize();
+      const tip = center.clone().addScaledVector(dirWorld, m.arm / m.pxPerUnit);
+      const topPx = project(tip);
+      let dx = topPx.x - m.centerPx.x;
+      let dy = topPx.y - m.centerPx.y;
       let len = Math.hypot(dx, dy);
-      if (len < 1) {
-        // Axe vu « par la tranche » (perpendiculaire à l'écran) : on le rend
-        // tout petit dans une direction stable pour qu'il reste saisissable.
-        dx = 0;
-        dy = a === 'y' ? -1 : 1;
-        len = 1;
+
+      if (len < 4) {
+        // Axe perpendiculaire à l'écran : on lui donne une direction stable
+        // pour qu'il reste visible et saisissable.
+        const fallback = { x: a === 'x' ? 1 : -0.6, y: a === 'z' ? -1 : 0.35 };
+        dx = fallback.x;
+        dy = fallback.y;
+        len = Math.hypot(dx, dy);
       }
-      // On normalise, puis on applique le rayon de bras commun.
-      const ux = dx / len;
-      const uy = dy / len;
       out[a] = {
-        x: centerPx.x + ux * m.radiusPx,
-        y: centerPx.y + uy * m.radiusPx,
-        ux, uy,
-        // Direction monde de l'axe (pour convertir un glissement en delta).
-        world: anchors[a].clone().sub(c).normalize(),
+        ux: dx / len,
+        uy: dy / len,
+        x: m.centerPx.x + (dx / len) * m.arm,
+        y: m.centerPx.y + (dy / len) * m.arm,
+        dirWorld,
       };
     }
     return out;
   }
 
   /**
-   * Remonte jusqu'à l'élément portant la classe demandée.
-   * `closest()` n'existe que sur les éléments HTML : un `<path>` SVG (icône
-   * d'une poignée) n'en dispose pas, et le glissement ne démarrerait jamais.
+   * Rotation Sculta (degrés, X→Y→Z) → matrice Three.
+   * Le repère de l'objet tourne dans le monde Sculta ; on travaille donc dans
+   * ce repère puis on convertit les directions avec AXIS_THREE.
    */
-  function closestWithClass(target, className) {
-    let node = target;
-    while (node && node !== document) {
-      if (node.classList?.contains?.(className)) return node;
-      node = node.parentNode;
-    }
-    return null;
+  function rotationToThreeMatrix(rot) {
+    const [rx, ry, rz] = rot.map((d) => (d * Math.PI) / 180);
+    return new THREE.Matrix4()
+      .multiply(new THREE.Matrix4().makeRotationX(rx))
+      .multiply(new THREE.Matrix4().makeRotationY(ry))
+      .multiply(new THREE.Matrix4().makeRotationZ(rz));
   }
+
+  // -------------------------------------------------------------------------
+  // Dessin
+  // -------------------------------------------------------------------------
 
   function svgEl(tag, attrs) {
     const el = document.createElementNS('http://www.w3.org/2000/svg', tag);
@@ -269,22 +254,29 @@ export function createGizmo(ctx) {
     return el;
   }
 
-  function drawHandles() {
-    clearHandles();
+  function closestWithClass(target, cls) {
+    let n = target;
+    while (n && n !== document) {
+      if (n.classList?.contains?.(cls)) return n;
+      n = n.parentNode;
+    }
+    return null;
+  }
+
+  let lastKey = '';
+
+  function draw() {
+    overlay.innerHTML = '';
     if (!active) return;
     const m = measure();
-    if (!m) { readout.hidden = true; return; }
+    if (!m) { readout.hidden = true; hint.hidden = true; return; }
 
     const sel = getSelectedPart();
-    const code = getCode();
-    const part = sel ? findPartAssignments(code).find((p) => p.name === sel.name) : null;
-    transform = part ? readTransform(code, part) : null;
+    const part = findPartAssignments(getCode()).find((p) => p.name === sel.name);
+    transform = part ? readTransform(getCode(), part) : null;
     if (!transform) { overlay.innerHTML = ''; return; }
 
-    const ends = axisEnds(m, transform);
-    screenPoint = m.centerPx;
-
-    // --- cadre de sélection (rectangle projeté de la boîte englobante) ------
+    // Cadre projeté de la boîte englobante.
     const corners = [];
     for (let i = 0; i < 8; i++) {
       corners.push(project(new THREE.Vector3(
@@ -295,7 +287,7 @@ export function createGizmo(ctx) {
     }
     const xs = corners.map((c) => c.x);
     const ys = corners.map((c) => c.y);
-    const pad = 6;
+    const pad = 5;
     const frame = document.createElement('div');
     frame.className = 'gizmo-frame';
     frame.style.left = `${Math.min(...xs) - pad}px`;
@@ -304,68 +296,82 @@ export function createGizmo(ctx) {
     frame.style.height = `${Math.max(...ys) - Math.min(...ys) + pad * 2}px`;
     overlay.appendChild(frame);
 
-    // --- centre ------------------------------------------------------------
-    overlay.appendChild(makePin(m.centerPx.x, m.centerPx.y, 'center'));
+    // Pivot.
+    const pin = document.createElement('div');
+    pin.className = 'gizmo-pin';
+    pin.style.left = `${m.centerPx.x}px`;
+    pin.style.top = `${m.centerPx.y}px`;
+    overlay.appendChild(pin);
 
-    // --- anneau de rotation : repère visuel du mode « Tourner » -------------
-    if (mode === 'rotate') {
-      const ring = document.createElement('div');
-      ring.className = 'gizmo-ring';
-      const r = m.radiusPx * 1.35;
-      ring.style.left = `${m.centerPx.x - r}px`;
-      ring.style.top = `${m.centerPx.y - r}px`;
-      ring.style.width = `${r * 2}px`;
-      ring.style.height = `${r * 2}px`;
-      overlay.appendChild(ring);
-    }
-
-    const svg = svgEl('svg', {
-      class: 'gizmo-svg',
-      width: wrap.clientWidth,
-      height: wrap.clientHeight,
-    });
+    const ends = axisEnds(m, transform || { rotation: [0, 0, 0] });
+    const svg = svgEl('svg', { class: 'gizmo-svg', width: wrap.clientWidth, height: wrap.clientHeight });
     overlay.appendChild(svg);
 
-    // --- lignes + poignées --------------------------------------------------
     for (const a of AXES) {
       const e = ends[a];
+      const dim = hovered && hovered !== a ? ' dim' : '';
       const line = svgEl('line', {
         x1: m.centerPx.x, y1: m.centerPx.y, x2: e.x, y2: e.y,
-        stroke: COLORS[a], 'stroke-width': 2, 'stroke-linecap': 'round',
-        class: 'gizmo-axis', opacity: 0.9,
+        stroke: AXIS_COLOR[a], 'stroke-width': hovered === a ? 2.6 : 1.8,
+        'stroke-linecap': 'round', class: `gizmo-axis${dim}`,
       });
       svg.appendChild(line);
 
       const handle = document.createElement('button');
       handle.type = 'button';
-      handle.className = `gizmo-handle gizmo-handle--${mode}`;
+      handle.className = `gizmo-handle gizmo-handle--${mode}${dim}`;
       handle.dataset.axis = a;
+      handle.dataset.u = e.ux;
+      handle.dataset.v = e.uy;
       handle.style.left = `${e.x}px`;
       handle.style.top = `${e.y}px`;
-      handle.style.setProperty('--axis-color', COLORS[a]);
-      handle.title = `${MODE_LABEL[mode]} · axe ${a.toUpperCase()}`;
+      handle.style.setProperty('--axis-color', AXIS_COLOR[a]);
+      handle.title = `${MODE_LABEL[mode]} · ${a.toUpperCase()}`;
       handle.setAttribute('aria-label', `${MODE_LABEL[mode]} sur l'axe ${a.toUpperCase()}`);
-      // Une petite flèche pour le déplacement, un rond pour la rotation, un
-      // carré pour l'échelle : la forme suffit à reconnaître le mode.
-      if (mode === 'rotate') {
-        handle.innerHTML = `<svg viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="${COLORS[a]}" stroke-width="1.6"><circle cx="10" cy="10" r="6"/><path d="M10 1.5v3M10 18.5v-3"/></svg>`;
-      } else if (mode === 'scale') {
-        handle.innerHTML = `<svg viewBox="0 0 20 20" width="15" height="15" fill="none" stroke="${COLORS[a]}" stroke-width="1.6"><rect x="4.5" y="4.5" width="11" height="11" rx="1.5"/></svg>`;
-      } else {
-        handle.innerHTML = `<svg viewBox="0 0 20 20" width="15" height="15" fill="none" stroke="${COLORS[a]}" stroke-width="1.6"><path d="M3 10h13M11 5l5 5-5 5"/></svg>`;
-      }
+      handle.innerHTML = handleIcon(a);
       overlay.appendChild(handle);
     }
 
-    readout.hidden = true;
+    hint.hidden = false;
+    hint.textContent = MODE_HINT[mode];
+    // La signature évite de reconstruire le DOM à chaque image : sans ça, le
+    // bouton sous le curseur serait détruit pendant le survol.
+    lastKey = keyOf(m, ends);
   }
 
-  function makePin(x, y, cls) {
-    const pin = document.createElement('div');
-    pin.className = `gizmo-pin ${cls}`;
-    pin.style.left = `${x}px`;
-    pin.style.top = `${y}px`;
-    return pin;
+  function keyOf(m, ends) {
+    const c = getCamera();
+    return [
+      Math.round(m.centerPx.x), Math.round(m.centerPx.y), Math.round(m.arm),
+      c.position.x.toFixed(2), c.position.y.toFixed(2), c.position.z.toFixed(2),
+      AXES.map((a) => `${Math.round(ends[a].x)},${Math.round(ends[a].y)}`).join(';'),
+      mode, getSelectedPart()?.name || '',
+      hovered || '',
+    ].join('|');
+  }
+
+  function handleIcon(a) {
+    const color = AXIS_COLOR[a];
+    if (mode === 'rotate') {
+      return `<svg viewBox="0 0 20 20" width="17" height="17" fill="none" stroke="${color}" stroke-width="1.6"><circle cx="10" cy="10" r="6.2"/><path d="M10 1.6v2.6M10 18.4v-2.6M1.6 10h2.6M18.4 10h-2.6"/></svg>`;
+    }
+    if (mode === 'scale') {
+      return `<svg viewBox="0 0 20 20" width="15" height="15" fill="none" stroke="${color}" stroke-width="1.7"><rect x="4.6" y="4.6" width="10.8" height="10.8" rx="1.4"/><path d="M10 7.4v5.2M7.4 10h5.2" stroke-width="1.1"/></svg>`;
+    }
+    return `<svg viewBox="0 0 20 20" width="15" height="15" fill="none" stroke="${color}" stroke-width="1.7"><path d="M3.4 10h12.2M10.6 5l5 5-5 5"/></svg>`;
+  }
+
+  // -------------------------------------------------------------------------
+  // Survol
+  // -------------------------------------------------------------------------
+  function onHover(e) {
+    if (dragging) return;
+    const handle = closestWithClass(e.target, 'gizmo-handle');
+    const axis = handle?.dataset.axis || null;
+    if (axis === hovered) return;
+    hovered = axis;
+    lastKey = '';
+    draw();
   }
 
   // -------------------------------------------------------------------------
@@ -384,280 +390,315 @@ export function createGizmo(ctx) {
     if (!m) return;
 
     const axis = handle.dataset.axis;
-    const code = getCode();
-    const part = findPartAssignments(code).find((p) => p.name === sel.name);
+    const baseCode = getCode();
+    const part = findPartAssignments(baseCode).find((p) => p.name === sel.name);
     if (!part) return;
 
-    // On mémorise le code d'origine : Échap doit pouvoir revenir exactement à
-    // l'état d'avant, sans empiler une annulation dans l'historique.
+    const start = roundTransform(transform);
+    const ray = rayFromEvent(e);
+
+    // Point de référence du geste, en coordonnées Sculta (mm) : on travaille
+    // dans ce repère pour écrire le code, et on convertit pour la 3D.
+    const pivotSculta = threeToSculta(m.center);
+    const axisDirThree = axisEnds(m, transform)[axis].dirWorld;
+    const axisDir = [axisDirThree.x, axisDirThree.y, axisDirThree.z];
+    const normal = axisDir.slice();          // normale du plan de rotation
+
+    let reference = null;
+    if (mode === 'move') {
+      reference = axisParam({ pivot: [m.center.x, m.center.y, m.center.z], axisDir, rayOrigin: ray.origin, rayDir: ray.dir });
+      if (reference === null) { status?.('error', 'Axe aligné avec la caméra : tournez la vue'); return; }
+    } else {
+      const hit = planeHit({ pivot: [m.center.x, m.center.y, m.center.z], normal, rayOrigin: ray.origin, rayDir: ray.dir });
+      if (!hit) { status?.('error', 'Plan vu de la tranche : tournez la vue'); return; }
+      reference = hit;
+    }
+
     dragging = {
-      axis,
-      startX: e.clientX,
-      startY: e.clientY,
-      startTransform: roundTransform(transform),   // arrondi : évite les résidus d'epsilon
-      baseCode: code,
-      partName: sel.name,
-      moved: false,
+      axis, mode, start, baseCode, partName: sel.name,
+      pivotThree: m.center.clone(),
+      pivotSculta,
+      axisDir, normal,
+      axisScreen: { ux: +handle.dataset.u, uy: +handle.dataset.v },
+      reference,
+      lastValue: 0,
       preview: null,
-      // Point de référence pour convertir les pixels en unités monde.
-      origin: m.center.clone(),
-      // Centre de la géométrie en mm : c'est le pivot naturel d'une rotation.
-      pivot: [m.center.x * 1000, m.center.y * 1000, m.center.z * 1000],
-      originPx: project(m.center),
-      pxPerMeter: m.pxPerMeter,
-      axisDirPx: null,
+      previewCode: null,
+      moved: false,
     };
 
-    // Direction écran de l'axe : sert à savoir si on tire « dans le bon sens ».
-    const ends = axisEnds(m, transform);
-    dragging.axisDirPx = { x: ends[axis].ux, y: ends[axis].uy };
-    dragging.worldAxis = ends[axis].world;
-
     controls.enabled = false;
+    // Le liseré de sélection est calculé sur la géométrie validée : pendant le
+    // geste il resterait figé au mauvais endroit. On le masque, le cadre du
+    // gizmo prend le relais.
+    onOutline?.('hide');
     document.body.classList.add('gizmo-dragging');
     handle.classList.add('active');
     readout.hidden = false;
-    enableGlobalDrag();
+    window.addEventListener('pointermove', onDragMove);
+    window.addEventListener('pointerup', onDragEnd);
+    window.addEventListener('pointercancel', onDragEnd);
   }
 
-  function axisDeltaPx(dx, dy) {
-    const d = dragging.axisDirPx;
-    const len = Math.hypot(d.x, d.y);
-    if (len < 1e-6) return 0;
-    return (dx * d.x + dy * d.y) / len;   // projection du geste sur l'axe
-  }
-
-  function onPointerMove(e) {
-    if (!dragging) return;
-    const dx = e.clientX - dragging.startX;
-    const dy = e.clientY - dragging.startY;
-    if (!dragging.moved && Math.hypot(dx, dy) < 3) return;
-    dragging.moved = true;
-
-    const t = dragging.startTransform;
-    const stepFree = e.shiftKey ? 8 : 1;
-
-    if (mode === 'move') {
-      // Pixels → mètres → millimètres. La scène Three.js est en mètres.
-      const along = axisDeltaPx(dx, dy);
-      const mm = (along / dragging.pxPerMeter) * 1000 * stepFree;
-      const snapped = e.altKey ? Math.round(mm / 10) * 10 : mm;
-      const pos = [...t.position];
-      pos[AXES.indexOf(dragging.axis)] = t.position[AXES.indexOf(dragging.axis)] + snapped;
-      dragging.preview = { ...t, position: pos };
-    } else if (mode === 'rotate') {
-      // 1 pixel ≈ 1°, comme dans la plupart des modeleurs 3D.
-      const along = axisDeltaPx(dx, dy);
-      const deg = along * stepFree;
-      const snapped = e.altKey ? Math.round(deg / 15) * 15 : deg;
-      const rot = [...t.rotation];
-      rot[AXES.indexOf(dragging.axis)] = t.rotation[AXES.indexOf(dragging.axis)] + snapped;
-      dragging.preview = { ...t, rotation: rot };
-    } else {
-      // Échelle : un glissement vers l'extérieur agrandit. On reste positif.
-      const along = axisDeltaPx(dx, dy);
-      const factor = Math.max(0.02, 1 + along * 0.006 * stepFree);
-      const sc = [...t.scale];
-      const raw = t.scale[AXES.indexOf(dragging.axis)] * factor;
-      sc[AXES.indexOf(dragging.axis)] = e.altKey ? Math.round(raw * 10) / 10 : raw;
-      dragging.preview = { ...t, scale: sc };
-    }
-
-    showReadout(dragging.preview);
-    const code = buildCode(dragging);
-    if (code) {
-      dragging.preview_code = code;
-      onPreview?.(code);
-    }
-  }
-
-  function showReadout(t) {
-    if (!dragging) return;
-    const i = AXES.indexOf(dragging.axis);
-    let text;
-    if (mode === 'move') text = `${t.position[i].toFixed(1)} mm`;
-    else if (mode === 'rotate') text = `${t.rotation[i].toFixed(1)}°`;
-    else text = `×${t.scale[i].toFixed(2)}`;
-    readout.textContent = `${dragging.axis.toUpperCase()} · ${text}`;
-    readout.className = `gizmo-readout gizmo-readout--${dragging.axis}`;
-  }
-
-  /**
-   * Code produit par le glissement : on repart TOUJOURS du code d'origine et on
-   * ajoute les opérations, pour rester idempotent.
-   */
-  function buildCode(d) {
-    const base = d.baseCode;
-    const part = findPartAssignments(base).find((p) => p.name === d.partName);
-    if (!part) return null;
-    const t = d.startTransform;
-    const target = d.preview;
-    const pivot = d.startTransform.position;
-    let code = base;
-
-    if (mode === 'move') {
-      // Arrondi au dixième de millimètre : au-delà, c'est du bruit de calcul
-      // qui pollue le code sans rien apporter au modèle.
-      const delta = target.position.map((v, i) => Math.round((v - t.position[i]) * 10) / 10);
-      code = appendOps(code, d.partName, [opText('move', delta)]);
-    } else if (mode === 'rotate') {
-      const i = AXES.indexOf(d.axis);
-      const delta = [0, 0, 0];
-      delta[i] = Math.round((target.rotation[i] - t.rotation[i]) * 10) / 10;
-      // La rotation doit tourner autour d'un point QUI APPARTIENT à l'objet.
-      // Pour une pièce dont les transformations vivent dans un `def`, la
-      // position lue n'est pas le centre de la géométrie : on utilise le
-      // centre de la boîte projetée.
-      code = appendOps(code, d.partName, rotationOps(delta, d.pivot || pivot));
-    } else {
-      // Une échelle autour du centre ne doit pas déplacer la pièce : on remet
-      // la position finale explicitement, car le pivot est exprimé dans le
-      // repère d'avant l'échelle.
-      const i = AXES.indexOf(d.axis);
-      const ratio = t.scale[i] >= 1e-6 ? target.scale[i] / t.scale[i] : target.scale[i];
-      const s = [1, 1, 1];
-      s[i] = Math.round(ratio * 1000) / 1000;
-      code = appendOps(code, d.partName, scaleOps(s, d.pivot || pivot, target.position));
-    }
-    return code;
-  }
-
-  function onPointerUp() {
+  function onDragMove(e) {
     if (!dragging) return;
     const d = dragging;
-    dragging = null;
-    disableGlobalDrag();
-    controls.enabled = true;
-    document.body.classList.remove('gizmo-dragging');
-    document.querySelectorAll('.gizmo-handle.active').forEach((h) => h.classList.remove('active'));
-    // Le focus est rendu à la vue 3D : les raccourcis (Ctrl+Z, G/R/S) restent
-    // utilisables sans avoir à recliquer dans le canvas.
-    canvas.focus({ preventScroll: true });
+    const ray = rayFromEvent(e);
 
-    if (!d.preview_code || JSON.stringify(d.preview) === JSON.stringify(d.startTransform)) {
-      readout.hidden = true;
-      // Rien n'a bougé : on remet l'état visuel d'origine au cas où.
-      onPreview?.(d.baseCode);
-      drawHandles();
+    // --- Déplacement -> plan libre, sans Maj = axe ------------------------
+    if (d.mode === 'move') {
+      let delta;      // mm Sculta
+      if (e.shiftKey) {
+        // Plan perpendiculaire à la caméra, passant par le pivot.
+        const camDir = getCamera().getWorldDirection(new THREE.Vector3());
+        const n = [camDir.x, camDir.y, camDir.z];
+        const hit = planeHit({ pivot: [d.pivotThree.x, d.pivotThree.y, d.pivotThree.z], normal: n, rayOrigin: ray.origin, rayDir: ray.dir });
+        if (!hit) return;
+        const startHit = d.freeStart;
+        if (!startHit) { d.freeStart = hit; return; }
+        // Conversion de la différence monde → mm Sculta.
+        const dv = [hit[0] - startHit[0], hit[1] - startHit[1], hit[2] - startHit[2]];
+        delta = threeToSculta(new THREE.Vector3(dv[0], dv[1], dv[2]));
+      } else {
+        const t = axisParam({ pivot: [d.pivotThree.x, d.pivotThree.y, d.pivotThree.z], axisDir: d.axisDir, rayOrigin: ray.origin, rayDir: ray.dir });
+        if (t === null) return;
+        // `t` est en MÈTRES (repère Three). On le convertit en mm Sculta : le
+        // signe et l'axe changent au passage, seul le module est conservé.
+        const along = t - d.reference;
+        const unit = threeToSculta(axisDirToThree(AXES.indexOf(d.axis)));
+        delta = [unit[0] * along, unit[1] * along, unit[2] * along];
+        // Arrondi au dixième de millimètre.
+        delta = delta.map((v) => Math.round(v * 10) / 10);
+        if (e.altKey) delta = delta.map((v) => Math.round(v / 10) * 10);
+      }
+      const target = d.start.position.map((v, i) => v + delta[i]);
+      d.preview = { ...d.start, position: target };
+      d.newValue = target[AXES.indexOf(d.axis)];
+      updateReadout();
+      buildPreview();
       return;
     }
 
+    // --- Rotation / échelle : intersection du plan, puis angle/rapport ----
+    const hit = planeHit({
+      pivot: [d.pivotThree.x, d.pivotThree.y, d.pivotThree.z],
+      normal: d.normal, rayOrigin: ray.origin, rayDir: ray.dir,
+    });
+    if (!hit) return;
+
+    if (d.mode === 'rotate') {
+      const normalThree = new THREE.Vector3(d.normal[0], d.normal[1], d.normal[2]);
+      // Référence = point d'intersection au moment du clic. S'il est confondu
+      // avec le pivot (plan vu de biais, clic près du centre), on prend le bras
+      // de l'axe comme direction de départ : l'angle reste mesurable.
+      let refPoint = d.reference;
+      const v1raw = new THREE.Vector3().subVectors(new THREE.Vector3(...refPoint), d.pivotThree);
+      if (v1raw.lengthSq() < 1e-10) {
+        refPoint = d.pivotThree.clone().addScaledVector(
+          new THREE.Vector3(d.axisDir[0], d.axisDir[1], d.axisDir[2]), 1).toArray();
+      }
+      const v1 = new THREE.Vector3().subVectors(new THREE.Vector3(...refPoint), d.pivotThree);
+      const v2 = new THREE.Vector3().subVectors(new THREE.Vector3(...hit), d.pivotThree);
+      if (v2.lengthSq() < 1e-12) return;
+      let deg = (signedAngle(v1.toArray(), v2.toArray(), normalThree.toArray()) * 180) / Math.PI;
+      if (e.altKey) deg = Math.round(deg / 15) * 15;
+      else deg = Math.round(deg * 10) / 10;
+
+      const i = AXES.indexOf(d.axis);
+      const rot = [...d.start.rotation];
+      rot[i] = d.start.rotation[i] + deg;
+      d.preview = { ...d.start, rotation: rot };
+      d.angle = deg;
+      updateReadout();
+      buildPreview();
+      return;
+    }
+
+    // --- Échelle ---------------------------------------------------------
+    const ratio = scaleRatio(d.reference, hit, [d.pivotThree.x, d.pivotThree.y, d.pivotThree.z]);
+    const i = AXES.indexOf(d.axis);
+    const target = [...d.start.scale];
+    target[i] = Math.max(0.02, d.start.scale[i] * ratio);
+    if (e.altKey) target[i] = Math.round(target[i] * 10) / 10;
+    else target[i] = Math.round(target[i] * 100) / 100;
+    d.preview = { ...d.start, scale: target };
+    d.ratio = target[i];
+    updateReadout();
+    buildPreview();
+  }
+
+  /** Direction de l'axe (repère Three) → repère Sculta (mm). */
+  function axisDirToThree(i) {
+    if (i === 0) return new THREE.Vector3(1, 0, 0);
+    if (i === 1) return new THREE.Vector3(0, 0, -1);
+    return new THREE.Vector3(0, 1, 0);
+  }
+
+  function updateReadout() {
+    if (!dragging?.preview) return;
+    const i = AXES.indexOf(dragging.axis);
+    const a = dragging.axis.toUpperCase();
+    let text;
+    if (dragging.mode === 'move') text = `${a} · ${round1(dragging.preview.position[i])} mm`;
+    else if (dragging.mode === 'rotate') text = `${a} · ${round1(dragging.preview.rotation[i])}°`;
+    else text = `${a} · ×${Number(dragging.preview.scale[i]).toFixed(2)}`;
+    readout.textContent = text;
+    readout.className = `gizmo-readout gizmo-readout--${dragging.axis}`;
+    readout.hidden = false;
+  }
+
+  function round1(v) {
+    const r = Math.round(v * 10) / 10;
+    return String(Object.is(r, -0) ? 0 : r).replace('.', ',');
+  }
+
+  /**
+   * Code correspondant à l'état visé, construit TOUJOURS depuis le code de
+   * départ (jamais depuis le résultat précédent) : glisser, revenir en arrière
+   * puis repartir ne peut pas dériver.
+   */
+  function buildPreview() {
+    const d = dragging;
+    const t = d.start;
+    const target = d.preview;
+    let ops = [];
+
+    if (d.mode === 'move') {
+      const delta = target.position.map((v, i) => Math.round((v - t.position[i]) * 10) / 10);
+      ops = translateOps(delta);
+    } else if (d.mode === 'rotate') {
+      const i = AXES.indexOf(d.axis);
+      const delta = [0, 0, 0];
+      delta[i] = d.angle;
+      ops = rotationOps(delta, d.pivotSculta);
+    } else {
+      const i = AXES.indexOf(d.axis);
+      const ratio = t.scale[i] ? target.scale[i] / t.scale[i] : 1;
+      const s = [1, 1, 1];
+      s[i] = Math.round(ratio * 1000) / 1000;
+      ops = scaleOps(s, d.pivotSculta, t.position);
+    }
+
+    const code = compactOps(appendOps(d.baseCode, d.partName, ops), d.partName);
+    d.previewCode = code;
+    d.moved = true;
+    onPreview?.(code, { pivotThree: d.pivotThree, start: t, target });
+    // L'inspecteur affiche la position en direct : c'est ce qui donne le
+    // sentiment de « contrôle total » pendant le geste. On lui passe
+    // explicitement le code proposé — pendant le glissement, l'éditeur contient
+    // encore l'état de départ.
+    onLiveRefresh?.(code);
+  }
+
+  function onDragEnd() {
+    if (!dragging) return;
+    const d = dragging;
+    dragging = null;
+    window.removeEventListener('pointermove', onDragMove);
+    window.removeEventListener('pointerup', onDragEnd);
+    window.removeEventListener('pointercancel', onDragEnd);
+    controls.enabled = true;
+    document.body.classList.remove('gizmo-dragging');
+    document.querySelectorAll('.gizmo-handle.active').forEach((h) => h.classList.remove('active'));
     readout.hidden = true;
-    // L'éditeur doit refléter le glissement : c'est lui la source de vérité, et
-    // l'inspecteur (donc le panneau de droite) se resynchronise à partir du code.
-    // Le code est d'abord compacté (`move(0,0,200) | move(182,0,0)` devient
-    // `move(182,0,200)`) : sinon l'inspecteur affiche la position du premier
-    // `move` et semble ignorer le glissement.
-    const finalCode = compactOps(d.preview_code, d.partName);
-    // L'historique doit mémoriser l'état d'AVANT le glissement : on le pousse
-    // ici, puis on demande à `onApply` de ne pas le refaire (le code de
-    // l'éditeur est déjà le nouveau).
+    canvas.focus({ preventScroll: true });
+
+    if (!d.moved || !d.previewCode) {
+      onOutline?.('show');
+      onPreview?.(null);
+      lastKey = '';
+      draw();
+      return;
+    }
+
+    const finalCode = compactOps(d.previewCode, d.partName);
     rememberBefore?.(d.baseCode);
     codeEditor.value = finalCode;
     onCodeChange?.(finalCode);
-    Promise.resolve(onApply?.(finalCode, { keepCamera: true, fromGizmo: true, remember: false }))
-      .catch((err) => {
-        // Le moteur a refusé (forme non fermée, etc.) : on revient à l'état
-        // d'avant le glissement sans laisser une géométrie cassée à l'écran.
-        onPreview?.(d.baseCode);
-        status?.('error', 'Transformation refusée');
+    onPreview?.(null);          // le GLB validé prend le relais
+    onOutline?.('show');
+    onApply?.(finalCode, { keepCamera: true, fromGizmo: true, remember: false })
+      ?.catch?.(() => {
+        codeEditor.value = d.baseCode;
+        onCodeChange?.(d.baseCode);
+        status?.('error', 'Transformation refusée par le moteur');
       });
-    drawHandles();
+    lastKey = '';
+    draw();
   }
 
   function cancelDrag() {
     if (!dragging) return;
     const d = dragging;
     dragging = null;
-    disableGlobalDrag();
+    window.removeEventListener('pointermove', onDragMove);
+    window.removeEventListener('pointerup', onDragEnd);
+    window.removeEventListener('pointercancel', onDragEnd);
     controls.enabled = true;
     document.body.classList.remove('gizmo-dragging');
     readout.hidden = true;
-    onPreview?.(d.baseCode);
-    drawHandles();
-  }
-
-  function enableGlobalDrag() {
-    window.addEventListener('pointermove', onPointerMove);
-    window.addEventListener('pointerup', onPointerUp);
-    window.addEventListener('pointercancel', onPointerUp);
-  }
-
-  function disableGlobalDrag() {
-    window.removeEventListener('pointermove', onPointerMove);
-    window.removeEventListener('pointerup', onPointerUp);
-    window.removeEventListener('pointercancel', onPointerUp);
+    onPreview?.(null);
+    lastKey = '';
+    draw();
+    void d;
   }
 
   document.addEventListener('keydown', (e) => {
     if (e.key === 'Escape' && dragging) { e.preventDefault(); cancelDrag(); }
+    // Blender : X / Y / Z pendant un déplacement verrouillent l'axe.
+    if (dragging && ['x', 'y', 'z'].includes(e.key.toLowerCase())) {
+      const a = e.key.toLowerCase();
+      if (dragging.axis !== a) {
+        dragging.axis = a;
+        const i = AXES.indexOf(a);
+        dragging.axisDir = axisDirToThree(i).toArray();
+        dragging.normal = dragging.axisDir.slice();
+        dragging.reference = null;
+        dragging.moved = false;
+      }
+    }
   });
 
   // -------------------------------------------------------------------------
   // Cycle de vie
   // -------------------------------------------------------------------------
-
   function sync() {
     const sel = getSelectedPart();
-    active = !!sel;
+    const wasActive = active;
+    active = !!sel && !!getMesh();
     modeBar.hidden = !active;
+    hint.hidden = !active;
     overlay.hidden = !active;
-    // L'infobulle « Cliquez un objet » n'a plus de sens une fois un objet pris.
-    document.getElementById('pick-hint')?.classList.toggle('hidden', active);
-    if (!active) { overlay.innerHTML = ''; readout.hidden = true; return; }
-    // Tant que la scène n'est pas prête (chargement), on n'affiche rien.
-    if (!getMesh()) { overlay.innerHTML = ''; return; }
-    drawHandles();
+    document.getElementById('pick-hint')?.classList.toggle('hidden', !!sel);
+    if (!active) {
+      overlay.innerHTML = '';
+      readout.hidden = true;
+      hint.hidden = true;
+      return;
+    }
+    if (!wasActive) lastKey = '';
+    draw();
   }
 
-  // Pendant la rotation de la caméra, le gizmo doit suivre : on redessine dans
-  // la boucle de rendu (léger : quelques positions à projeter).
-  let lastKey = '';
+  // Écoute sur le CANVAS (phase de capture) : les poignées sont des enfants de
+  // `.preview-wrap`, donc leurs événements remontent jusqu'ici — et les clics
+  // dans le panneau ne nous concernent pas.
+  canvas.parentElement.addEventListener('pointerdown', onPointerDown, true);
+  canvas.addEventListener('pointermove', onHover);
+
+  let frameCount = 0;
   function frame() {
     if (!active || dragging) return;
-    const sel = getSelectedPart();
-    if (!sel) return;
+    // Redessiner seulement si la caméra ou l'objet a bougé.
     const m = measure();
     if (!m) return;
-    // Signature : si l'objet ou la caméra n'ont pas bougé, inutile de redessiner.
-    const cam = getCamera();
-    const key = [
-      Math.round(m.centerPx.x), Math.round(m.centerPx.y), Math.round(m.radiusPx),
-      cam.position.x.toFixed(3), cam.position.y.toFixed(3), cam.position.z.toFixed(3),
-      cam.quaternion.w.toFixed(4), sel.name,
-    ].join('|');
-    if (key === lastKey) return;
-    lastKey = key;
-    drawHandles();
+    const ends = axisEnds(m, transform || { rotation: [0, 0, 0] });
+    const k = keyOf(m, ends);
+    if (k === lastKey) return;
+    lastKey = k;
+    draw();
+    if (++frameCount > 1e6) frameCount = 0;   // évite un compteur infini
   }
 
-  /**
-   * Les poignées sont posées AU-DESSUS du canvas. Selon le navigateur, un
-   * `pointerdown` sur un bouton superposé peut être remis au canvas (capture
-   * implicite du pointeur, ou événements synthétiques pendant le test) : on
-   * écoute donc au niveau du document et on filtre sur la cible réelle.
-   */
-  document.addEventListener('pointerdown', onPointerDown, true);
-  canvas.addEventListener('pointermove', (e) => {
-    // Survol : on met en avant l'axe sous le curseur.
-    const handle = closestWithClass(e.target, 'gizmo-handle');
-    const axis = handle?.dataset.axis || null;
-    if (axis === hoveredAxis) return;
-    hoveredAxis = axis;
-    document.querySelectorAll('.gizmo-axis').forEach((l) => { l.style.opacity = '0.9'; });
-    if (axis) {
-      const line = [...document.querySelectorAll('.gizmo-svg line')][AXES.indexOf(axis)];
-      if (line) line.style.opacity = '1';
-    }
-  });
-
-  return {
-    bind() { sync(); },
-    sync,
-    setMode,
-    getMode: () => mode,
-    frame,
-    isDragging: () => !!dragging,
-    modeBar,
-  };
+  return { sync, setMode, getMode: () => mode, frame, isDragging: () => !!dragging };
 }
