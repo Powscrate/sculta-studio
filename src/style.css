@@ -1512,3 +1512,146 @@ body.resizing-col * { pointer-events: none; }
   border-color: var(--border);
   color: var(--text-muted);
 }
+
+/* ==========================================================================
+   Poignées de transformation (gizmo 3D)
+   ========================================================================== */
+
+.gizmo {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 6;
+}
+.gizmo[hidden] { display: none; }
+.gizmo-frame {
+  position: absolute;
+  border: 1px solid rgba(124, 92, 245, 0.55);
+  border-radius: 3px;
+  box-shadow: 0 0 0 1px rgba(11, 13, 20, 0.6);
+  pointer-events: none;
+}
+.gizmo-svg {
+  position: absolute;
+  inset: 0;
+  overflow: visible;
+  pointer-events: none;
+}
+.gizmo-axis { transition: opacity 0.12s; }
+
+.gizmo-pin {
+  position: absolute;
+  width: 7px;
+  height: 7px;
+  margin: -3.5px 0 0 -3.5px;
+  border-radius: 50%;
+  background: #fff;
+  border: 1.5px solid var(--accent);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.5);
+  pointer-events: none;
+}
+
+.gizmo-handle {
+  position: absolute;
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  margin: -12px 0 0 -12px;
+  padding: 0;
+  border: 1px solid rgba(11, 13, 20, 0.85);
+  border-radius: 50%;
+  background: rgba(18, 21, 32, 0.92);
+  cursor: grab;
+  pointer-events: auto;
+  transition: transform 0.1s, box-shadow 0.1s, background 0.1s;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.45);
+}
+.gizmo-handle:hover {
+  transform: scale(1.18);
+  background: rgba(30, 34, 48, 0.98);
+  box-shadow: 0 0 0 2px var(--axis-color), 0 3px 10px rgba(0, 0, 0, 0.5);
+}
+.gizmo-handle:active, .gizmo-handle.active {
+  cursor: grabbing;
+  transform: scale(1.22);
+  box-shadow: 0 0 0 3px var(--axis-color), 0 4px 12px rgba(0, 0, 0, 0.55);
+}
+.gizmo-handle--rotate { border-radius: 50%; }
+.gizmo-handle--scale { border-radius: 6px; }
+
+body.gizmo-dragging { cursor: grabbing !important; user-select: none; }
+body.gizmo-dragging .preview-canvas { cursor: grabbing !important; }
+
+/* --- Barre de modes ------------------------------------------------------- */
+.gizmo-modes {
+  position: absolute;
+  left: 12px;
+  bottom: 12px;
+  display: flex;
+  gap: 2px;
+  padding: 3px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: rgba(18, 21, 32, 0.94);
+  backdrop-filter: blur(8px);
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.45);
+  z-index: 8;
+  pointer-events: auto;
+}
+.gizmo-modes[hidden] { display: none; }
+.gizmo-mode {
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 26px;
+  padding: 0;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-dim);
+  cursor: pointer;
+  transition: background 0.12s, color 0.12s;
+}
+.gizmo-mode:hover { background: var(--surface-hover); color: var(--text); }
+.gizmo-mode.active {
+  background: var(--accent);
+  color: #fff;
+}
+
+/* --- Valeur pendant le glissement ---------------------------------------- */
+.gizmo-readout {
+  position: absolute;
+  left: 50%;
+  top: 14px;
+  transform: translateX(-50%);
+  padding: 5px 11px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: rgba(11, 13, 20, 0.92);
+  color: var(--text);
+  font-family: var(--mono);
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  pointer-events: none;
+  z-index: 9;
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.5);
+}
+.gizmo-readout[hidden] { display: none; }
+.gizmo-readout--x { border-color: #f0605d; color: #ffb1af; }
+.gizmo-readout--y { border-color: #5ddc7a; color: #a9f5bb; }
+.gizmo-readout--z { border-color: #5b9cff; color: #b3d0ff; }
+
+/* Anneau de rotation : montre le cercle dans lequel on tourne l'objet. */
+.gizmo-ring {
+  position: absolute;
+  border: 1px dashed rgba(124, 92, 245, 0.5);
+  border-radius: 50%;
+  pointer-events: none;
+  animation: gizmo-ring-in 0.18s ease-out;
+}
+@keyframes gizmo-ring-in {
+  from { opacity: 0; transform: scale(0.92); }
+  to   { opacity: 1; transform: scale(1); }
+}

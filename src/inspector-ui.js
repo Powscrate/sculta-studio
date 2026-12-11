@@ -46,6 +46,7 @@ export function createInspector(ctx) {
   let source = '';            // code courant (référence)
   let parts = [];             // résultat de inspectSource()
   let pending = null;         // timer de réévaluation
+  let onSelectionChange = null; // notifié quand la pièce sélectionnée change
   const history = [];         // états du code avant chaque rafale de modifications
   let burstOpen = false;      // une rafale = plusieurs pas de curseur consécutifs
   let burstTimer = null;
@@ -215,6 +216,7 @@ export function createInspector(ctx) {
     buildPartsMenu();
     // Une fois qu'on a cliqué une pièce, l'indice a rempli son rôle.
     hideEmptyHint();
+    onSelectionChange?.(name);
   }
 
   function focusNodes(nodes, force = false) {
@@ -243,6 +245,7 @@ export function createInspector(ctx) {
     clearOutline();
     els.panel.hidden = true;
     buildPartsMenu();
+    onSelectionChange?.(null);
   }
 
   // -------------------------------------------------------------------------
@@ -853,6 +856,7 @@ export function createInspector(ctx) {
 
   return {
     setSceneUI: (ui) => { sceneUI = ui; },
+    setOnSelectionChange: (fn) => { onSelectionChange = fn; },
     setSource,
     afterRender,
     mount,

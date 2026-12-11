@@ -13,6 +13,9 @@ import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { createInspector } from './inspector-ui.js';
 import { createSceneUI } from './scene-ui.js';
 import { createResizers } from './resizers.js';
+import { createGizmo } from './gizmo.js';
+import { readTransform } from './transform.js';
+import { findPartAssignments } from './inspector.js';
 
 // URL explicite du binaire WASM embarqué dans le bundle Vite (public/sculta.wasm).
 // On ne dépend pas de la résolution interne de sculta-3d, qui peut échouer selon
@@ -78,6 +81,7 @@ let unit          = 'cm';   // Unité courante (m, cm, mm, um, in, ft)
 let inspector      = null;  // Inspecteur « clic pour éditer » (créé après initThree)
 let sceneUI        = null;  // Création / suppression / modificateurs
 let resizers       = null;  // Séparateurs redimensionnables
+let gizmo          = null;  // Poignées de transformation dans la vue 3D
 // Historique d'annulation unifié : chaque entrée est un code complet.
 // Il couvre les réglages de l'inspecteur ET les changements de structure
 // (création, suppression, ajout/retrait de modificateur).
@@ -85,7 +89,114 @@ const codeHistory  = [];
 let historyBurst   = false;
 let historyTimer   = null;
 
-/** Mémorise l'état courant (code + cadrage) avant une modification. */
+// ---------------------------------------------------------------------------
+// Aperçu immédiat pendant un glissement de poignée
+//
+// Réévaluer le modèle à chaque pixel de souris serait saccadé sur une scène de
+// 58 pièces. On déplace donc temporairement les mailles concernées, et le GLB
+// n'est réévalué qu'au relâchement. L'aperçu est recalculé depuis les matrices
+// d'origine : reprendre un glissement ne dérive jamais.
+// ---------------------------------------------------------------------------
+
+let gizmoPreview = null;   // { name, nodes, base: Map<mesh, Matrix4> }
+
+function previewTransform(code) {
+  const name = inspector?.getSelected();
+  if (!currentMesh || !name) return;
+
+  // Premier appel d'un glissement : on mémorise les matrices d'origine.
+  if (!gizmoPreview || gizmoPreview.name !== name) {
+    const nodes = [];
+    currentMesh.traverse((c) => {
+      if (!c.isMesh) return;
+      const n = c.name || '';
+      if (n === name || n.startsWith(name + '.') || n.startsWith(name + '_mesh')) nodes.push(c);
+    });
+    if (!nodes.length) return;
+    const base = new Map();
+    for (const n of nodes) base.set(n, n.matrixWorld.clone());
+    gizmoPreview = { name, nodes, base };
+  }
+
+  // Retour à l'état de départ (Échap, ou rien n'a bougé) : on restaure.
+  if (code === null) {
+    for (const n of gizmoPreview.nodes) {
+      const m = gizmoPreview.base.get(n);
+      if (m) applyWorldMatrix(n, m);
+    }
+    gizmoPreview = null;
+    renderer?.render(scene, camera);
+    return;
+  }
+
+  // On compare le code du glissement au code d'origine : le delta donne la
+  // transformation à appliquer, sans réévaluer le modèle.
+  const before = findPartAssignments(codeEditor.value).find((p) => p.name === name);
+  const after = findPartAssignments(code).find((p) => p.name === name);
+  if (!before || !after) return;
+  const t0 = readTransform(codeEditor.value, before);
+  const t1 = readTransform(code, after);
+
+  const dPos = t1.position.map((v, i) => (v - t0.position[i]) / 1000);   // mm → m
+  const dRot = t1.rotation.map((v, i) => v - t0.rotation[i]);
+  const dScale = t1.scale.map((v, i) => (t0.scale[i] ? v / t0.scale[i] : v));
+
+  // Pivot de l'aperçu : le centre RÉEL de la géométrie (le centre de la boîte
+  // englobante du mesh), et non la position lue dans le code. Pour une pièce
+  // issue d'un `def`, ou dont la géométrie a été décalée par un `z0`, les deux
+  // diffèrent et la rotation partirait de travers.
+  const pivot = new THREE.Vector3();
+  {
+    const bb = new THREE.Box3();
+    for (const n of gizmoPreview.nodes) {
+      if (!n.geometry) continue;
+      n.updateWorldMatrix(true, false);
+      if (!n.geometry.boundingBox) n.geometry.computeBoundingBox();
+      bb.union(new THREE.Box3().copy(n.geometry.boundingBox).applyMatrix4(n.matrixWorld));
+    }
+    if (!bb.isEmpty()) bb.getCenter(pivot);
+    else pivot.set(t0.position[0] / 1000, t0.position[1] / 1000, t0.position[2] / 1000);
+  }
+  // Trois rotations élémentaires post-multipliées, dans l'ordre X → Y → Z :
+  // c'est la composition du moteur (chaque `rot()` tourne l'objet construit).
+  const R = new THREE.Matrix4().identity()
+    .multiply(new THREE.Matrix4().makeRotationX(THREE.MathUtils.degToRad(dRot[0])))
+    .multiply(new THREE.Matrix4().makeRotationY(THREE.MathUtils.degToRad(dRot[1])))
+    .multiply(new THREE.Matrix4().makeRotationZ(THREE.MathUtils.degToRad(dRot[2])));
+  const S = new THREE.Matrix4().makeScale(dScale[0], dScale[1], dScale[2]);
+  const toPivot = new THREE.Matrix4().makeTranslation(-pivot.x, -pivot.y, -pivot.z);
+  const backPivot = new THREE.Matrix4().makeTranslation(pivot.x, pivot.y, pivot.z);
+  const translate = new THREE.Matrix4().makeTranslation(dPos[0], dPos[1], dPos[2]);
+
+  // Même ordre que le moteur : rotation autour du centre, puis échelle, puis
+  // déplacement.
+  const world = translate.multiply(backPivot).multiply(S).multiply(R).multiply(toPivot);
+
+  for (const n of gizmoPreview.nodes) {
+    const m0 = gizmoPreview.base.get(n);
+    if (!m0) continue;
+    applyWorldMatrix(n, world.clone().multiply(m0));
+  }
+  // L'aperçu est affiché hors de la boucle de rendu : on redessine tout de
+  // suite, sinon le modèle semble figé jusqu'au relâchement.
+  renderer?.render(scene, camera);
+}
+
+/** Pose une matrice monde sur un maillage, quel que soit son parent. */
+function applyWorldMatrix(node, worldMatrix) {
+  const parent = node.parent;
+  if (parent) parent.updateWorldMatrix(true, false);
+  const local = parent
+    ? new THREE.Matrix4().copy(parent.matrixWorld).invert().multiply(worldMatrix)
+    : worldMatrix.clone();
+  local.decompose(node.position, node.quaternion, node.scale);
+  node.updateMatrix();
+}
+
+// ---------------------------------------------------------------------------
+// Historique
+// ---------------------------------------------------------------------------
+
 function rememberState(code) {
   if (typeof code !== 'string') return;
   if (!historyBurst) {
@@ -514,6 +625,7 @@ function loadGlbBytes(bytes, opts = {}) {
           inspector.afterRender({ keepCamera: !!opts.keepCamera });
           inspector.mount();
         }
+        gizmo?.sync();
         sceneUI?.syncCreateBtn();
         resolve();
       },
@@ -661,6 +773,7 @@ function animate() {
     currentMesh.rotation.y += 0.006;
   }
   if (renderer && scene && camera) renderer.render(scene, camera);
+  gizmo?.frame();
 }
 
 function fitCameraToMesh() {
@@ -1036,6 +1149,43 @@ async function main() {
   });
 
   sceneUI.setFocusPart((name) => inspector.focusPart(name));
+  // Les poignées doivent apparaître/disparaître avec la sélection.
+  inspector.setOnSelectionChange(() => gizmo?.sync());
+
+  // Poignées de transformation (déplacer / tourner / redimensionner)
+  gizmo = createGizmo({
+    getScene: () => scene,
+    getCamera: () => camera,
+    getRenderer: () => renderer,
+    getControls: () => controls,
+    getMesh: () => currentMesh,
+    getSelectedPart: () => {
+      const name = inspector.getSelected();
+      if (!name) return null;
+      const part = inspector.getParts().find((p) => p.name === name);
+      return part ? { name, part } : null;
+    },
+    getPartNodes: (name) => {
+      const out = [];
+      currentMesh?.traverse((c) => {
+        if (!c.isMesh) return;
+        const n = c.name || '';
+        if (n === name || n.startsWith(name + '.') || n.startsWith(name + '_mesh')) out.push(c);
+      });
+      return out;
+    },
+    getCode: () => codeEditor.value,
+    codeEditor,
+    // Le gizmo écrit dans l'éditeur : l'inspecteur se resynchronise à partir
+    // du code, et l'historique mémorise l'état d'AVANT le glissement.
+    onCodeChange: (code) => inspector.setSource(code, { keepHistory: true }),
+    rememberBefore: (code) => rememberState(code),
+    // Aperçu immédiat : le GLB n'est réévalué qu'au relâchement, donc le
+    // glissement reste fluide même sur un modèle de 58 pièces.
+    onPreview: (code) => previewTransform(code),
+    onApply: (code, opts) => applyLiveEdit(code, opts),
+    status: (kind, text) => setStatus(kind === 'error' ? 'error' : 'ready', text),
+  });
   // Les mutations de structure (création, suppression, modificateurs)
   // alimentent le même historique que les réglages.
   sceneUI.setBeforeMutate((previousCode) => rememberState(previousCode));
