@@ -14,6 +14,7 @@
 
 import * as THREE from 'three';
 import { inspectSource, analyzePart, applyEdit, hexToNums } from './inspector.js';
+import { renamePart } from './scene-edit.js';
 
 export function createInspector(ctx) {
   const {
@@ -37,6 +38,7 @@ export function createInspector(ctx) {
     canvas: document.getElementById('preview-canvas'),
   };
 
+  let sceneUI = null;         // interface de création (pour décorer les groupes)
   let selected = null;        // nom de la pièce sélectionnée
   let flatItems = [];         // paramètres affichés, dans l'ordre du DOM
   let selectedNodes = [];     // mailles Three.js correspondantes
@@ -53,7 +55,7 @@ export function createInspector(ctx) {
   }
 
   async function undoLast() {
-    if (!history.length) return;
+    if (!history.length) return false;
     const previous = history.pop();
     burstOpen = false;
     clearTimeout(burstTimer);
@@ -67,9 +69,21 @@ export function createInspector(ctx) {
     try {
       await onApply(previous, { keepCamera: true, fromInspector: true });
       setLive('ok', 'Temps réel');
+      return true;
     } catch (err) {
       setLive('error', 'Erreur');
+      return false;
     }
+  }
+
+  /**
+   * Annulation synchrone pour la barre d'outils : renvoie true si un état a
+   * été restauré (indépendamment du temps que prend la réévaluation).
+   */
+  function undoImmediate() {
+    if (!history.length) return false;
+    undoLast();      // la restauration aboutit de façon asynchrone
+    return true;
   }
 
   const raycaster = new THREE.Raycaster();
@@ -203,7 +217,7 @@ export function createInspector(ctx) {
     hideEmptyHint();
   }
 
-  function focusNodes(nodes) {
+  function focusNodes(nodes, force = false) {
     const camera = getCamera();
     const controls = ctx.getControls?.();
     if (!camera || !controls) return;
@@ -214,7 +228,7 @@ export function createInspector(ctx) {
     const size = box.getSize(new THREE.Vector3()).length();
     // Ne recadre que si la pièce est loin du centre de vue
     const target = controls.target;
-    if (center.distanceTo(target) > size * 4) {
+    if (force || center.distanceTo(target) > size * 4) {
       const dir = camera.position.clone().sub(target).normalize();
       controls.target.copy(center);
       camera.position.copy(center).addScaledVector(dir, Math.max(size * 2.6, 1e-4));
@@ -279,6 +293,8 @@ export function createInspector(ctx) {
       title.className = 'param-group-title';
       title.textContent = `${group.icon} ${group.title}`;
       section.appendChild(title);
+      // Bouton « retirer cette opération » (fourni par l'interface de création)
+      if (sceneUI) sceneUI.decorateGroup(section, group.title);
 
       if (group.shared) {
         // Ces valeurs vivent dans une fonction `def` : les modifier change
@@ -351,6 +367,12 @@ export function createInspector(ctx) {
         });
       });
       wrap.appendChild(input);
+
+    } else if (item.kind === 'ref') {
+      const chip = document.createElement('span');
+      chip.className = 'param-ref';
+      chip.textContent = item.value;
+      wrap.appendChild(chip);
 
     } else if (item.kind === 'text') {
       const input = document.createElement('input');
@@ -761,6 +783,54 @@ export function createInspector(ctx) {
   els.canvas?.addEventListener('pointerdown', onPointerDown);
   els.canvas?.addEventListener('keydown', onCanvasKey);
   els.canvas?.addEventListener('pointerup', onPointerUp);
+  // Renommage : double-clic sur le titre de la pièce
+  els.name?.addEventListener('dblclick', () => {
+    if (!selected) return;
+    const current = selected;
+    const input = document.createElement('input');
+    input.type = 'text';
+    input.className = 'param-text';
+    input.value = current;
+    input.style.fontSize = '13.5px';
+    input.style.fontWeight = '700';
+    els.name.replaceWith(input);
+    input.focus();
+    input.select();
+
+    let done = false;
+    const close = (restoreName) => {
+      if (done) return;
+      done = true;
+      input.replaceWith(els.name);
+      if (restoreName) els.name.textContent = selected;
+    };
+
+    const apply = () => {
+      if (done) return;
+      const value = input.value.trim();
+      if (!value || value === current) { close(true); return; }
+
+      const res = renamePart(codeEditor.value, current, value);
+      if (res.error) { close(true); setLive('error', res.error); return; }
+
+      codeEditor.value = res.code;
+      selected = res.name;
+      parts = inspectSource(res.code);
+      close(false);
+      els.name.textContent = res.name;
+      onApply(res.code, { keepCamera: true, fromInspector: true })
+        .then(() => { setLive('ok', 'Temps réel'); refreshPanelValues(); })
+        .catch(() => setLive('error', 'Renommage refusé'));
+    };
+
+    input.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') { e.preventDefault(); e.stopPropagation(); apply(); }
+      else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); close(true); }
+    });
+    // Un clic ailleurs valide aussi (comportement attendu d'un champ)
+    input.addEventListener('blur', apply);
+  });
+
   els.close?.addEventListener('click', deselect);
   els.undo?.addEventListener('click', undoLast);
   document.addEventListener('keydown', (e) => {
@@ -782,13 +852,19 @@ export function createInspector(ctx) {
   });
 
   return {
+    setSceneUI: (ui) => { sceneUI = ui; },
     setSource,
     afterRender,
     mount,
     deselect,
     selectPart,
     getSelected: () => selected,
+    focusPart: (name) => {
+      const nodes = nodesForPart(name);
+      if (nodes.length) focusNodes(nodes, true);
+    },
     getSource: () => source,
+    undo: undoImmediate,
     getParts: () => parts,
     refresh: () => { parts = inspectSource(codeEditor.value); renderPanel(true); },
     hideHint: hideEmptyHint,

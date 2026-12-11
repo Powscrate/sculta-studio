@@ -91,8 +91,10 @@
               <button id="btn-wireframe" class="btn btn-sm btn-toggle" title="Fil de fer">🕸 Fil de fer</button>
               <button id="btn-fit" class="btn btn-sm" title="Ajuster à l'écran">⤢ Ajuster</button>
               <button id="btn-parts" class="btn btn-sm btn-toggle" title="Lister les pièces du modèle">▤ Pièces</button>
+              <button id="btn-create" class="btn btn-sm btn-accent" title="Créer un nouvel objet">＋ Créer</button>
             </div>
             <div id="parts-menu" class="parts-menu" hidden></div>
+            <div id="create-menu" class="create-menu" hidden></div>
             <div id="preview-loading" class="preview-loading">
               <div class="spinner"></div>
               <span>Génération du modèle…</span>
@@ -105,14 +107,27 @@
               <div class="inspector-title">
                 <span id="inspector-icon" class="inspector-icon">◈</span>
                 <div>
-                  <h3 id="inspector-name">—</h3>
+                  <h3 id="inspector-name" title="Double-cliquez pour renommer">—</h3>
                   <span id="inspector-sub" class="inspector-sub">Cliquez un objet dans la vue 3D</span>
                 </div>
               </div>
-              <button id="inspector-close" class="btn btn-sm btn-ghost" type="button" aria-label="Fermer l'inspecteur">✕</button>
+              <div class="inspector-actions">
+                <button id="inspector-dup" class="btn-icon" type="button" title="Dupliquer cet objet" aria-label="Dupliquer">
+                  <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><rect x="5" y="5" width="8.5" height="8.5" rx="1.5"/><path d="M11 5V3.5A1.5 1.5 0 0 0 9.5 2h-6A1.5 1.5 0 0 0 2 3.5v6A1.5 1.5 0 0 0 3.5 11H5"/></svg>
+                </button>
+                <button id="inspector-del" class="btn-icon btn-icon--danger" type="button" title="Supprimer cet objet" aria-label="Supprimer">
+                  <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M2.5 4h11M6 4V2.5h4V4M4 4l.7 9a1 1 0 0 0 1 .9h4.6a1 1 0 0 0 1-.9L12 4"/></svg>
+                </button>
+                <button id="inspector-close" class="btn-icon" type="button" title="Désélectionner" aria-label="Fermer">
+                  <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M4 4l8 8M12 4l-8 8"/></svg>
+                </button>
+              </div>
             </div>
             <div id="inspector-body" class="inspector-body"></div>
-            <div class="inspector-foot">
+            <button id="inspector-add" class="inspector-add" type="button">
+              <span class="plus">＋</span> Ajouter un réglage
+            </button>
+            <div id="inspector-foot" class="inspector-foot">
               <span id="inspector-live" class="inspector-live"><i></i> Temps réel</span>
               <span class="inspector-foot-right">
                 <span id="inspector-parts" class="inspector-parts"></span>

@@ -1159,3 +1159,293 @@ a:focus-visible,
   background: var(--accent-bg);
   border-radius: 4px;
 }
+
+/* ==========================================================================
+   Création / suppression d'objets — « Blender léger »
+   ========================================================================== */
+
+.btn-accent {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #fff;
+  font-weight: 700;
+}
+.btn-accent:hover { background: var(--accent-hover); border-color: var(--accent-hover); }
+
+.inspector-actions { display: flex; align-items: center; gap: 4px; }
+
+.btn-icon {
+  width: 28px; height: 28px;
+  display: grid; place-items: center;
+  padding: 0;
+  font-size: 13px;
+  line-height: 1;
+  color: var(--text-dim);
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  cursor: pointer;
+  transition: background 0.12s, color 0.12s, border-color 0.12s;
+}
+.btn-icon:hover {
+  color: var(--text);
+  background: var(--surface-hover);
+  border-color: var(--border);
+}
+.btn-icon--danger:hover {
+  color: var(--danger);
+  border-color: color-mix(in srgb, var(--danger) 45%, var(--border));
+  background: color-mix(in srgb, var(--danger) 12%, transparent);
+}
+
+/* --- Menu de création d'objet --- */
+.create-menu {
+  position: absolute;
+  top: 48px;
+  right: 12px;
+  z-index: 17;
+  width: 268px;
+  max-height: 74%;
+  overflow-y: auto;
+  padding: 10px;
+  border-radius: 12px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  box-shadow: var(--shadow);
+  backdrop-filter: blur(10px);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.create-menu[hidden] { display: none; }
+
+.create-title {
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.4px;
+  text-transform: uppercase;
+  color: var(--text-muted);
+  padding: 0 2px;
+}
+
+.create-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 6px;
+}
+
+.create-item {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  padding: 9px 4px 7px;
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--text-dim);
+  background: var(--surface-hover);
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  cursor: pointer;
+  transition: all 0.12s;
+}
+.create-item:hover {
+  color: var(--text);
+  border-color: var(--accent);
+  background: var(--accent-bg);
+  transform: translateY(-1px);
+}
+.create-item .ci-icon { font-size: 19px; line-height: 1; color: var(--accent); }
+
+.create-options {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+  padding-top: 2px;
+  border-top: 1px solid var(--border);
+  margin-top: 2px;
+}
+
+.create-opt {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 8px;
+  font-size: 11px;
+  color: var(--text-dim);
+  background: transparent;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  cursor: pointer;
+  text-align: left;
+}
+.create-opt:hover { color: var(--text); border-color: var(--accent); }
+.create-opt input { accent-color: var(--accent); cursor: pointer; }
+
+/* --- Bouton « Ajouter un réglage » --- */
+.inspector-add {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  width: calc(100% - 24px);
+  margin: 0 12px 8px;
+  padding: 7px 10px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--text-dim);
+  background: transparent;
+  border: 1px dashed var(--border);
+  border-radius: 8px;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: all 0.12s;
+}
+.inspector-add:hover {
+  color: var(--accent);
+  border-color: var(--accent);
+  background: var(--accent-bg);
+}
+.inspector-add .plus { font-size: 13px; font-weight: 700; }
+
+/* --- Palette d'opérations --- */
+.op-palette {
+  position: absolute;
+  z-index: 30;
+  width: 300px;
+  max-height: 70vh;
+  overflow-y: auto;
+  padding: 10px;
+  border-radius: 12px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  box-shadow: var(--shadow);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.op-palette[hidden] { display: none; }
+
+.palette-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--text);
+  padding: 0 2px 4px;
+  border-bottom: 1px solid var(--border);
+}
+
+.palette-cat { display: flex; flex-direction: column; gap: 4px; }
+.palette-cat-title {
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.3px;
+  text-transform: uppercase;
+  color: var(--text-muted);
+  padding: 2px;
+}
+.palette-ops { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; }
+
+.palette-op {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 8px;
+  font-size: 11px;
+  color: var(--text-dim);
+  background: var(--surface-hover);
+  border: 1px solid transparent;
+  border-radius: 7px;
+  cursor: pointer;
+  text-align: left;
+}
+.palette-op:hover { color: var(--text); border-color: var(--accent); background: var(--accent-bg); }
+.palette-op .po-icon { color: var(--accent); font-size: 12px; }
+.palette-op .po-new { margin-left: auto; font-size: 9px; color: var(--accent); opacity: 0.8; }
+
+/* Groupe retirable */
+.param-group { position: relative; }
+.param-remove {
+  position: absolute;
+  top: 6px; right: 6px;
+  width: 20px; height: 20px;
+  display: grid; place-items: center;
+  padding: 0;
+  font-size: 11px;
+  color: var(--text-muted);
+  background: transparent;
+  border: none;
+  border-radius: 5px;
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity 0.12s, color 0.12s, background 0.12s;
+}
+.param-group:hover .param-remove { opacity: 1; }
+.param-remove:hover { color: var(--danger); background: color-mix(in srgb, var(--danger) 14%, transparent); }
+.param-group-title { padding-right: 22px; }
+
+/* Confirmation inline */
+.confirm-bar {
+  position: fixed;
+  left: 50%;
+  bottom: 28px;
+  transform: translateX(-50%);
+  z-index: 200;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 12px 10px 16px;
+  font-size: 12px;
+  color: var(--text);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  box-shadow: 0 18px 48px rgba(0, 0, 0, 0.5);
+}
+.confirm-bar b { color: var(--text); }
+.confirm-actions { display: flex; gap: 6px; }
+.confirm-bar button {
+  padding: 5px 12px;
+  font-size: 11.5px;
+  font-weight: 600;
+  border-radius: 7px;
+  border: 1px solid var(--border);
+  background: var(--surface-hover);
+  color: var(--text-dim);
+  cursor: pointer;
+}
+.confirm-bar button:hover { color: var(--text); }
+.confirm-bar button.danger {
+  color: #fff; background: var(--danger); border-color: var(--danger);
+}
+
+/* Référence vers une autre pièce (cible d'un booléen) : pastille en lecture seule */
+.param-ref {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 9px;
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--accent);
+  background: var(--accent-bg);
+  border: 1px solid color-mix(in srgb, var(--accent) 30%, transparent);
+  border-radius: 999px;
+}
+
+.create-hint {
+  font-size: 10.5px;
+  line-height: 1.45;
+  color: var(--text-muted);
+  padding: 2px 2px 0;
+}
+
+.btn-accent:disabled {
+  opacity: 0.4;
+  cursor: default;
+  background: var(--surface-hover);
+  border-color: var(--border);
+  color: var(--text-muted);
+}

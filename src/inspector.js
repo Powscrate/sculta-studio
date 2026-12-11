@@ -111,123 +111,150 @@ function matchTopLevelEquals(text) {
 }
 
 // ---------------------------------------------------------------------------
-// Schéma des paramètres éditables par primitive
+// Schéma unifié
 //
-// Chaque entrée décrit : kind (nombre | liste de points | couleur | texte |
-// booléen | choix), libellé, unité, bornes, et l'index/nom d'argument dans
-// l'appel Sculta correspondant.
+// Toutes les primitives / transformations / modificateurs sont décrits une
+// seule fois dans ./sculta-schema.js. Ici on ne fait que LIRE ce schéma pour
+// retrouver, dans un appel donné, la portion de texte de chaque paramètre.
+// C'est ce qui permet d'éditer « tout ce qui est disponible » sans dupliquer
+// la moindre définition.
 // ---------------------------------------------------------------------------
 
-const PRIMITIVES = {
-  box: {
-    label: 'Boîte',
-    params: [
-      { key: 'sx', label: 'Largeur X', arg: 0 },
-      { key: 'sy', label: 'Profondeur Y', arg: 1 },
-      { key: 'sz', label: 'Hauteur Z', arg: 2 },
-      { key: 'z0', label: 'Base (z0)', named: 'z0' },
-    ],
-  },
-  cyl: {
-    label: 'Cylindre',
-    params: [
-      { key: 'r', label: 'Rayon', arg: 0 },
-      { key: 'h', label: 'Hauteur', arg: 1 },
-      { key: 'segs', label: 'Segments', named: 'segs', kind: 'int', min: 3, max: 256 },
-      { key: 'axis', label: 'Axe', named: 'axis', kind: 'choice', options: ['z', 'x', 'y'] },
-    ],
-  },
-  sphere: {
-    label: 'Sphère',
-    params: [{ key: 'r', label: 'Rayon', arg: 0 }],
-  },
-  cone: {
-    label: 'Cône',
-    params: [
-      { key: 'r0', label: 'Rayon base', arg: 0 },
-      { key: 'r1', label: 'Rayon sommet', arg: 1 },
-      { key: 'h', label: 'Hauteur', arg: 2 },
-    ],
-  },
-  torus: {
-    label: 'Tore',
-    params: [
-      { key: 'R', label: 'Rayon majeur', arg: 0 },
-      { key: 'r', label: 'Rayon tube', arg: 1 },
-    ],
-  },
-  pipe: {
-    label: 'Tube creux',
-    params: [
-      { key: 'ro', label: 'Rayon extérieur', arg: 0 },
-      { key: 'ri', label: 'Rayon intérieur', arg: 1 },
-      { key: 'h', label: 'Hauteur', arg: 2 },
-    ],
-  },
-  extrude2d: {
-    label: 'Extrusion 2D',
-    params: [
-      { key: 'points', label: 'Profil (points)', arg: 0, kind: 'points' },
-      { key: 'z0', label: 'Base', arg: 1 },
-      { key: 'z1', label: 'Sommet', arg: 2 },
-    ],
-  },
-  text3d: {
-    label: 'Texte 3D',
-    params: [
-      { key: 'text', label: 'Texte', arg: 0, kind: 'text' },
-      { key: 'height', label: 'Hauteur', named: 'height' },
-      { key: 'depth', label: 'Épaisseur', named: 'depth' },
-    ],
-  },
-  sheet: {
-    label: 'Surface',
-    params: [{ key: 'z0', label: 'Base', arg: 2 }],
-  },
-};
+import { OPS } from './sculta-schema.js';
 
-/** Paramètres des transformations (préfixe par `key`). */
-const TRANSFORMS = {
-  move: {
-    label: 'Position',
-    params: [
-      { key: 'mx', label: 'X', arg: 0 },
-      { key: 'my', label: 'Y', arg: 1 },
-      { key: 'mz', label: 'Z', arg: 2 },
-    ],
-  },
-  rot: {
-    label: 'Rotation (°)',
-    params: [
-      { key: 'rx', label: 'X', arg: 0 },
-      { key: 'ry', label: 'Y', arg: 1 },
-      { key: 'rz', label: 'Z', arg: 2 },
-    ],
-  },
-  scale: {
-    label: 'Échelle',
-    params: [
-      { key: 'scx', label: 'X', arg: 0 },
-      { key: 'scy', label: 'Y', arg: 1 },
-      { key: 'scz', label: 'Z', arg: 2 },
-    ],
-  },
-  bevel: {
-    label: 'Chanfrein',
-    params: [
-      { key: 'bevelW', label: 'Largeur', arg: 1 },
-      { key: 'bevelSegs', label: 'Segments', named: 'segs', kind: 'int', min: 1, max: 8 },
-    ],
-  },
-  shell: {
-    label: 'Épaisseur de paroi',
-    params: [{ key: 'shellT', label: 'Épaisseur', arg: 0 }],
-  },
-  subsurf: {
-    label: 'Lissage (subdiv)',
-    params: [{ key: 'subsurfL', label: 'Niveaux', named: 'levels', kind: 'int', min: 1, max: 4 }],
-  },
-};
+/**
+ * Nom de l'argument nommé pour un paramètre.
+ * `named: true`   → l'argument porte le nom de la clé (ex. `segs=32`) ;
+ * `named: 'xyz'`  → l'argument porte un autre nom (ex. `normal=(0,0,1)`).
+ */
+function namedArgName(param) {
+  if (param.named === true) return param.key;
+  if (typeof param.named === 'string') return param.named;
+  return null;
+}
+
+/**
+ * Associe chaque paramètre du schéma à son argument textuel dans l'appel.
+ *
+ * Les schémas déclarent, pour chaque paramètre :
+ *   • `named`  → argument nommé (`segs=32`), éventuellement `vec3` pour un
+ *                vecteur (`normal=(0,0,1)`) ;
+ *   • `arg`    → index explicite parmi les arguments positionnels ;
+ *   • sinon    → ordre d'apparition (les paramètres nommés ne consomment pas
+ *                de place dans les arguments positionnels).
+ *
+ * @returns Array<{param, arg}> dans l'ordre du schéma
+ */
+export function bindArgs(call, op) {
+  const positional = call.args.filter((a) => !a.name);
+  const out = [];
+  let cursor = 0;
+
+  for (const param of op.params || []) {
+    if (param.kind === 'points') { out.push({ param, arg: null }); continue; }
+
+    if (param.named) {
+      // `argIndex` explicite = position parmi les arguments positionnels
+      if (param.argIndex != null) {
+        const found = positional[param.argIndex] || null;
+        if (found) cursor = Math.max(cursor, param.argIndex + 1);
+        out.push({ param, arg: found });
+        continue;
+      }
+      const argName = namedArgName(param);
+      const found = argName ? call.args.find((a) => a.name === argName) : null;
+      if (!found) { out.push({ param, arg: null }); continue; }
+      if (param.vec3 != null) {
+        out.push({ param, arg: componentOf(found, param.vec3) });
+      } else {
+        out.push({ param, arg: found });
+      }
+      continue;
+    }
+
+    const idx = param.argIndex != null ? param.argIndex : cursor;
+    const found = positional[idx] || null;
+    cursor = Math.max(cursor, idx + 1);
+    out.push({ param, arg: found });
+  }
+  return out;
+}
+
+/** Extrait la n-ième composante d'un argument de type `(x, y, z)`. */
+function componentOf(arg, i) {
+  const re = /-?\d+(?:\.\d+)?/g;
+  let k = 0;
+  let m;
+  while ((m = re.exec(arg.raw)) !== null) {
+    if (k === i) {
+      return {
+        raw: m[0],
+        rawStart: arg.rawStart + m.index,
+        rawEnd: arg.rawStart + m.index + m[0].length,
+      };
+    }
+    k++;
+  }
+  return null;
+}
+
+/**
+ * Construit le groupe de paramètres d'un appel, lu depuis le schéma central.
+ */
+export function groupFromCall(call, base, seen) {
+  const op = OPS[call.name];
+  if (!op || !op.params || !op.params.length) return null;
+  if (seen.has(call.name)) return null;
+  seen.add(call.name);
+
+  const items = [];
+  for (const { param, arg } of bindArgs(call, op)) {
+    if (!arg) continue;
+
+    if (param.kind === 'ref') {
+      // Référence vers une autre pièce : on l'affiche, on ne l'édite pas au
+      // clavier (une faute de frappe casserait la scène).
+      items.push({
+        key: `${call.name}_${param.key}`,
+        label: param.label,
+        kind: 'ref',
+        value: arg.raw,
+        start: base + arg.rawStart,
+        end: base + arg.rawEnd,
+      });
+      continue;
+    }
+
+    if (param.kind === 'choice' || param.kind === 'text') {
+      items.push({
+        key: `${call.name}_${param.key}`,
+        label: param.label,
+        kind: param.kind,
+        options: param.options,
+        value: arg.raw.replace(/^"|"$/g, ''),
+        start: base + arg.rawStart,
+        end: base + arg.rawEnd,
+      });
+      continue;
+    }
+
+    const value = Number(arg.raw);
+    if (!Number.isFinite(value)) continue;   // expression calculée : on n'y touche pas
+    items.push({
+      key: `${call.name}_${param.key}`,
+      label: param.label,
+      kind: param.kind === 'int' ? 'int' : 'number',
+      min: param.min,
+      max: param.max,
+      step: param.step,
+      value,
+      start: base + arg.rawStart,
+      end: base + arg.rawEnd,
+    });
+  }
+
+  return items.length ? { title: op.label, icon: op.icon || '⬡', items } : null;
+}
 
 /**
  * Découpe un profil `[(x,y),(x,y),…]` en un paramètre éditable par sommet.
@@ -330,6 +357,11 @@ export function findPartAssignments(source) {
     const endOffset = startOffset + buffer.length;
     parts.push({
       name,
+      // `nameStart` = début du nom de la variable, `start` = début de
+      // l'expression (après le « = »). La différence inclut « = » et les
+      // espaces, qu'on ne doit surtout pas écraser lors d'un renommage.
+      nameStart: offset + line.indexOf(name),
+      nameEnd: offset + line.indexOf(name) + name.length,
       exprText: buffer,
       start: startOffset,
       end: endOffset,
@@ -404,15 +436,16 @@ export function analyzePart(part, source) {
   const groups = [];
   const calls = parseCalls(part.exprText);
   const base = part.start;
+  const seen = new Set();   // évite de dupliquer un groupe pour un appel répété
 
-  // --- couleur du matériau ---
+  // --- couleur du matériau (traité à part : c'est un sélecteur, pas un nombre)
   const matCall = calls.find((c) => c.name === 'mat');
   if (matCall) {
     const color = readColor(matCall);
     if (color) {
       groups.push({
         title: 'Couleur',
-        icon: '🎨',
+        icon: '◑',
         items: [{
           key: 'mat_color',
           label: 'Teinte',
@@ -423,71 +456,26 @@ export function analyzePart(part, source) {
         }],
       });
     }
-    const roughArg = matCall.args.find((a) => a.name === 'roughness');
-    const metalArg = matCall.args.find((a) => a.name === 'metallic');
-    const matItems = [];
-    if (roughArg) matItems.push({ key: 'roughness', label: 'Rugosité', kind: 'number', min: 0, max: 1, step: 0.01, value: Number(roughArg.raw), start: base + roughArg.rawStart, end: base + roughArg.rawEnd });
-    if (metalArg) matItems.push({ key: 'metallic', label: 'Métallicité', kind: 'number', min: 0, max: 1, step: 0.01, value: Number(metalArg.raw), start: base + metalArg.rawStart, end: base + metalArg.rawEnd });
-    if (matItems.length) groups.push({ title: 'Aspect', icon: '✨', items: matItems });
   }
 
-  // --- primitives ---
+  // --- tous les autres appels, lus depuis le schéma central
   for (const call of calls) {
-    const schema = PRIMITIVES[call.name];
-    if (!schema) continue;
-    const items = [];
-    for (const p of schema.params) {
-      const arg = p.named
-        ? call.args.find((a) => a.name === p.named)
-        : call.args[p.arg];
-      if (!arg) continue;
-      if (p.kind === 'points') {
-        // Profil 2D : on expose chaque sommet du polygone. C'est la forme
-        // elle-même (capot, aile, planche…), donc le paramètre le plus utile
-        // pour quelqu'un qui ne sait pas écrire de Sculta.
-        items.push(...pointItems(call, arg, base));
-        continue;
+    const op = OPS[call.name];
+    if (!op) continue;
+
+    // Profil 2D : chaque sommet devient un réglage (la forme elle-même).
+    if (call.name === 'extrude2d') {
+      const pts = call.args[0];
+      if (pts) {
+        const items = pointItems(call, pts, base);
+        if (items.length) {
+          groups.push({ title: 'Profil (sommets)', icon: '⬟', items, collapsible: true });
+        }
       }
-      items.push({
-        key: `${call.name}_${p.key}`,
-        label: p.label,
-        kind: p.kind || 'number',
-        min: p.min,
-        max: p.max,
-        step: p.step,
-        options: p.options,
-        value: p.kind === 'text' || p.kind === 'choice' ? arg.raw.replace(/^"|"$/g, '') : Number(arg.raw),
-        start: base + arg.rawStart,
-        end: base + arg.rawEnd,
-        source: arg.raw,
-      });
     }
-    if (items.length) groups.push({ title: schema.label, icon: '⬡', items });
-    break; // une seule primitive de base par pièce
-  }
 
-  // --- transformations ---
-  for (const call of calls) {
-    const schema = TRANSFORMS[call.name];
-    if (!schema) continue;
-    const items = [];
-    for (const p of schema.params) {
-      const arg = p.named
-        ? call.args.find((a) => a.name === p.named)
-        : call.args[p.arg];
-      if (!arg) continue;
-      items.push({
-        key: `${call.name}_${p.key}`,
-        label: p.label,
-        kind: p.kind || 'number',
-        min: p.min,
-        max: p.max,
-        value: Number(arg.raw),
-        start: base + arg.rawStart,
-        end: base + arg.rawEnd,
-      });
-    }
-    if (items.length) groups.push({ title: schema.label, icon: '✥', items });
+    const group = groupFromCall(call, base, seen);
+    if (group) groups.push(group);
   }
 
   return groups;
@@ -499,19 +487,6 @@ export function analyzePart(part, source) {
  */
 export function applyEdit(source, start, end, replacement) {
   return source.slice(0, start) + replacement + source.slice(end);
-}
-
-/**
- * Applique plusieurs remplacements en une passe (du plus lointain au plus
- * proche, pour ne pas décaler les offsets).
- */
-export function applyEdits(source, edits) {
-  const sorted = [...edits].sort((a, b) => b.start - a.start);
-  let out = source;
-  for (const e of sorted) {
-    out = out.slice(0, e.start) + e.text + out.slice(e.end);
-  }
-  return out;
 }
 
 /**
@@ -594,7 +569,7 @@ function numericItemsInDefBody(def, source) {
     }
 
     // Libellés issus du schéma de la primitive (« Largeur X », « Rayon »…)
-    const schema = PRIMITIVES[fname] || TRANSFORMS[fname];
+    const schema = OPS[fname];
     const occurrence = seen.get(fname) || 0;
     seen.set(fname, occurrence + 1);
 

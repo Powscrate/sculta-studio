@@ -11,6 +11,7 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { createInspector } from './inspector-ui.js';
+import { createSceneUI } from './scene-ui.js';
 
 // URL explicite du binaire WASM embarqué dans le bundle Vite (public/sculta.wasm).
 // On ne dépend pas de la résolution interne de sculta-3d, qui peut échouer selon
@@ -74,6 +75,43 @@ let orbitOn       = false;
 let isLoading     = false;
 let unit          = 'cm';   // Unité courante (m, cm, mm, um, in, ft)
 let inspector      = null;  // Inspecteur « clic pour éditer » (créé après initThree)
+let sceneUI        = null;  // Création / suppression / modificateurs
+// Historique d'annulation unifié : chaque entrée est un code complet.
+// Il couvre les réglages de l'inspecteur ET les changements de structure
+// (création, suppression, ajout/retrait de modificateur).
+const codeHistory  = [];
+let historyBurst   = false;
+let historyTimer   = null;
+
+/** Mémorise l'état courant avant une modification (regroupé par rafale). */
+function rememberState(code) {
+  if (typeof code !== 'string') return;
+  if (!historyBurst) {
+    codeHistory.push(code);
+    if (codeHistory.length > 80) codeHistory.shift();
+    historyBurst = true;
+  }
+  clearTimeout(historyTimer);
+  historyTimer = setTimeout(() => { historyBurst = false; }, 700);
+}
+
+/** Restaure le dernier état mémorisé. Renvoie false si l'historique est vide. */
+async function restorePreviousState() {
+  if (!codeHistory.length) return false;
+  const previous = codeHistory.pop();
+  historyBurst = false;
+  clearTimeout(historyTimer);
+  codeEditor.value = previous;
+  inspector?.setSource(previous, { keepHistory: true });
+  setStatus('loading', 'Annulation…');
+  try {
+    await applyLiveEdit(previous, { keepCamera: true });
+    setStatus('ready', 'Annulé');
+  } catch (err) {
+    setStatus('error', `Annulation impossible : ${err.message}`);
+  }
+  return true;
+}
 const ORIGINAL_TITLES = new Map();   // infobulles d'origine, restaurées quand une action se réactive
 
 // ---------------------------------------------------------------------------
@@ -327,6 +365,9 @@ async function runCode() {
  */
 async function applyLiveEdit(code, opts = {}) {
   if (!engine) throw new Error('Moteur indisponible');
+  // Toute modification passe par ici : c'est le point central pour alimenter
+  // l'historique d'annulation.
+  if (opts.remember !== false) rememberState(session ? codeEditor.value : code);
 
   // ⚡ Chemin rapide : une SEULE session. On évalue dans une session neuve et,
   // si ça réussit, elle DEVIENT la session de travail. L'ancienne validation
@@ -353,6 +394,9 @@ async function applyLiveEdit(code, opts = {}) {
     if (statusRev) statusRev.textContent = `Révision: ${obs.rev ?? '—'}`;
     if (statusElapsed) statusElapsed.textContent = `Temps: ${formatNumber(obs.elapsed_ms ?? 0)} ms`;
     if (outputSummary) outputSummary.textContent = `${count} pièce(s) · ${formatNumber(obs.elapsed_ms ?? 0)} ms`;
+    // Rafraîchir aussi le détail : sinon le panneau affiche les faces et
+    // volumes de l'état précédent, ce qui est trompeur après une modification.
+    showOutput(buildObservationText(obs, unit));
   }
   setStatus('ready', 'Modifié en temps réel');
   return obs;
@@ -449,6 +493,7 @@ function loadGlbBytes(bytes, opts = {}) {
           inspector.afterRender({ keepCamera: !!opts.keepCamera });
           inspector.mount();
         }
+        sceneUI?.syncCreateBtn();
         resolve();
       },
       (xhr) => {},
@@ -706,6 +751,10 @@ async function exportFormat(format) {
 // ---------------------------------------------------------------------------
 
 async function undo() {
+  // On privilégie l'historique de l'éditeur (création, suppression, réglages) :
+  // c'est ce que l'utilisateur voit, et le code redevient celui d'avant.
+  // La transaction moteur ne sert que de repli s'il n'y a rien à remonter.
+  if (await restorePreviousState()) return;
   setBusy(true);
   try {
     if (!session || !currentMesh) {
@@ -714,9 +763,8 @@ async function undo() {
     }
     const res = session.tx('undo');
     showOutput(res);
-    // Après un undo, la session courante peut être vide : on rafraîchit l'aperçu.
     try { await loadPreviewFromSession(); } catch (_) { clearPreviewMesh(); showEmptyOverlay(); }
-    setStatus('ready', 'Annulé');
+    setStatus('ready', 'Annulé (dernière transaction du moteur)');
   } catch (err) {
     showError(`Annulation échouée: ${err.message}`);
   } finally {
@@ -861,6 +909,15 @@ function bindEvents() {
   btnExportPng.addEventListener('click', () => exportFormat('png'));
 
   btnUndo.addEventListener('click', undo);
+  // Ctrl+Z / Cmd+Z : annulation globale
+  window.addEventListener('keydown', (e) => {
+    const inField = ['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement?.tagName);
+    const naturalUndo = inField && !e.altKey;
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z' && !naturalUndo) {
+      e.preventDefault();
+      undo();
+    }
+  });
   btnReset.addEventListener('click', resetSession);
 
   unitSelect.addEventListener('change', (e) => {
@@ -923,6 +980,45 @@ async function main() {
     codeEditor,
     onApply: (code, opts) => applyLiveEdit(code, opts),
   });
+
+  sceneUI = createSceneUI({
+    codeEditor,
+    getSelected: () => inspector.getSelected(),
+    selectPart: (name, opts) => (name ? inspector.selectPart(name, opts) : inspector.deselect()),
+    getMesh: () => currentMesh,
+    onApply: (code, opts) => applyLiveEdit(code, opts),
+    onStructureChange: () => inspector.refresh(),
+    status: (kind, text) => setStatus(kind === 'error' ? 'error' : 'ready', text),
+  });
+
+  // Hooks Three.js (scene-ui ne connaît pas Three.js)
+  sceneUI.setViewCenter(() => {
+    const t = controls?.target;
+    if (!t) return [0, 0, 0];
+    // La scène Three.js est en mètres ; Sculta travaille en millimètres.
+    return [Math.round(t.x * 1000), Math.round(t.y * 1000), Math.round(t.z * 1000)];
+  });
+  sceneUI.setListParts(() => inspector.getParts().map((p) => p.name));
+  sceneUI.setNodeSize((name) => {
+    const box = new THREE.Box3();
+    currentMesh?.traverse((c) => {
+      if (c.isMesh && c.name === name) box.expandByObject(c);
+    });
+    if (box.isEmpty()) return { x: 100, y: 100, z: 100 };
+    const s = box.getSize(new THREE.Vector3());
+    return { x: s.x * 1000, y: s.y * 1000, z: s.z * 1000 };
+  });
+  sceneUI.setModelDim(() => {
+    if (!currentMesh) return 600;
+    const s = new THREE.Box3().setFromObject(currentMesh).getSize(new THREE.Vector3());
+    return Math.max(s.x, s.y, s.z) * 1000;
+  });
+
+  sceneUI.setFocusPart((name) => inspector.focusPart(name));
+  // Les mutations de structure (création, suppression, modificateurs)
+  // alimentent le même historique que les réglages.
+  sceneUI.setBeforeMutate((previousCode) => rememberState(previousCode));
+  inspector.setSceneUI(sceneUI);
   renderExamples();
   bindEvents();
   captureOriginalTitles();
@@ -930,6 +1026,7 @@ async function main() {
   await initEngine();
   // Le code d'exemple éventuellement pré-rempli doit être inspectable
   inspector?.setSource(codeEditor.value);
+  sceneUI?.bind();
 }
 
 main().catch((err) => {
