@@ -1,6 +1,6 @@
 /**
  * Sculta Studio — Application principale
- * 
+ *
  * Pont entre l'interface utilisateur et le moteur Sculta (WebAssembly via sculta-3d).
  * Le binaire WASM est chargé localement depuis le bundle Vite (pas de CDN).
  */
@@ -11,12 +11,16 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 
+// URL explicite du binaire WASM embarqué dans le bundle Vite (public/sculta.wasm).
+// On ne dépend pas de la résolution interne de sculta-3d, qui peut échouer selon
+// le bundler. Vite sert ce fichier sur /sculta.wasm avec le bon Content-Type.
+const WASM_URL = `${import.meta.env.BASE_URL || '/'}sculta.wasm`;
+
 // ---------------------------------------------------------------------------
 // Références DOM
 // ---------------------------------------------------------------------------
 const $  = (id) => document.getElementById(id);
 const qs = (sel) => document.querySelector(sel);
-const qsa = (sel) => document.querySelectorAll(sel);
 
 const btnRun       = $('btn-run');
 const btnSpec      = $('btn-spec');
@@ -61,26 +65,59 @@ let scene         = null;   // Three.js Scene
 let camera        = null;   // Three.js Camera
 let renderer      = null;   // Three.js WebGLRenderer
 let controls      = null;   // OrbitControls
-let currentMesh   = null;   // Mesh actuellement affiché
+let currentMesh   = null;   // Objet affiché (groupe de toutes les pièces de la scène)
+let helpersGroup  = null;   // Sol / grille / repère (recalés sur le modèle)
 let wireframeOn   = false;
 let orbitOn       = false;
 let isLoading     = false;
-let txHistory     = [];     // Historique des révisions (pour undo)
-let lastUnit      = 'cm';
-let rafId         = null;   // ID de l'animation frame
+let unit          = 'cm';   // Unité courante (m, cm, mm, um, in, ft)
 
 // ---------------------------------------------------------------------------
 // Exemples de code Sculta-Pipe (démarrage rapide)
+// Les anciens exemples utilisaient une syntaxe « cube taille: 20 » qui n'est pas
+// celle du moteur : ils échouaient tous avec « unexpected character ':' ».
 // ---------------------------------------------------------------------------
 const EXAMPLES = [
-  { title: 'Cube', desc: 'Cube de 20 mm', code: 'cube taille: 20' },
-  { title: 'Sphère', desc: 'Sphère de rayon 10 mm', code: 'sphere rayon: 10' },
-  { title: 'Cylindre', desc: 'Cylindre hauteur 30, rayon 8', code: 'cylindre hauteur: 30 rayon: 8' },
-  { title: 'Booléen (soustraction)', desc: 'Cube avec sphère enlevée', code: 'cube taille: 30 | soustraire sphere rayon: 12' },
-  { title: 'Échappée (extrusion)', desc: 'Carré extrudé sur 15 mm', code: 'carré côté: 15 | extruder hauteur: 15' },
-  { title: 'Assemblage', desc: 'Deux cubes nommés', code: 'cube taille: 20 nom: "a"\ncube taille: 20 nom: "b" position: 25,0,0' },
-  { title: 'Tore', desc: 'Tore (anneau)', code: 'tore rayon: 15 epaisseur: 5' },
-  { title: 'Cône', desc: 'Cône hauteur 25, rayon base 10', code: 'cone hauteur: 25 rayon: 10' },
+  {
+    title: 'Cube',
+    desc: 'Cube 30 mm avec arêtes adoucies',
+    code: 'cube = box(30, 30, 30, z0=0)\n  | bevel(vertical, 2)\n  | mat("acier", color=(0.55, 0.68, 0.85), metallic=0.9, roughness=0.25)',
+  },
+  {
+    title: 'Sphère',
+    desc: 'Sphère de rayon 15 mm',
+    code: 'sphere = sphere(15)\n  | mat("mat", color=(0.78, 0.60, 0.95), roughness=0.35)',
+  },
+  {
+    title: 'Cylindre',
+    desc: 'Cylindre Ø16 × 30 mm',
+    code: 'cylindre = cyl(8, 30, segs=48, z0=0)\n  | bevel(top_rim, 1.2)\n  | mat("alu", color=(0.72, 0.75, 0.80), metallic=0.85, roughness=0.3)',
+  },
+  {
+    title: 'Booléen (soustraction)',
+    desc: 'Cube avec sphère évidée',
+    code: 'piece = box(30, 30, 30, z0=0)\n  | cut(sphere(12))\n  | mat("piece", color=(0.90, 0.55, 0.25), roughness=0.5)',
+  },
+  {
+    title: 'Échappée (extrusion)',
+    desc: 'Plaque carrée extrudée 4 mm',
+    code: 'plaque = extrude2d([(-10, -10), (10, -10), (10, 10), (-10, 10)], 0, 4)\n  | bevel(all, 0.6)\n  | mat("plaque", color=(0.30, 0.78, 0.55), roughness=0.6)',
+  },
+  {
+    title: 'Assemblage',
+    desc: 'Deux cubes nommés',
+    code: 'a = box(20, 20, 20, z0=0)\n  | mat("a", color=(0.55, 0.68, 0.85), metallic=0.9, roughness=0.25)\nb = box(20, 20, 20, z0=0) | move(25, 0, 0)\n  | mat("b", color=(0.95, 0.55, 0.35), roughness=0.4)',
+  },
+  {
+    title: 'Tore',
+    desc: 'Anneau R 15, tube 4 mm',
+    code: 'anneau = torus(15, 4)\n  | mat("anneau", color=(0.95, 0.80, 0.35), metallic=0.7, roughness=0.25)',
+  },
+  {
+    title: 'Cône',
+    desc: 'Cône h 25 mm, rayon 10 mm',
+    code: 'cone = cone(10, 0, 25)\n  | mat("cone", color=(0.85, 0.35, 0.45), roughness=0.45)',
+  },
 ];
 
 // ---------------------------------------------------------------------------
@@ -99,7 +136,6 @@ function setBusy(busy) {
   isLoading = busy;
   if (btnRun) btnRun.disabled = busy;
   if (previewLoading) previewLoading.classList.toggle('visible', busy);
-  // S'assurer que l'overlay de chargement ne reste jamais coincé
   if (!busy && previewLoading) previewLoading.classList.remove('visible');
   setStatus(busy ? 'loading' : 'ready', busy ? 'Traitement…' : 'Prêt');
 }
@@ -109,9 +145,14 @@ function hideOverlays() {
   if (previewLoading) previewLoading.classList.remove('visible');
 }
 
+function showEmptyOverlay() {
+  if (previewOverlay) previewOverlay.style.display = 'flex';
+  if (previewLoading) previewLoading.classList.remove('visible');
+}
+
 function showOutput(obj) {
   if (!outputJson) return;
-  outputJson.textContent = JSON.stringify(obj, null, 2);
+  outputJson.textContent = typeof obj === 'string' ? obj : JSON.stringify(obj, null, 2);
   outputJson.scrollTop = 0;
 }
 
@@ -121,8 +162,8 @@ function showError(message) {
   console.error(message);
 }
 
-function downloadBlob(bytes, filename) {
-  const blob = new Blob([bytes], { type: 'application/octet-stream' });
+function downloadBlob(bytes, filename, mime = 'application/octet-stream') {
+  const blob = new Blob([bytes], { type: mime });
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url;
@@ -130,22 +171,51 @@ function downloadBlob(bytes, filename) {
   document.body.appendChild(a);
   a.click();
   document.body.removeChild(a);
-  URL.revokeObjectURL(url);
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+function formatNumber(value) {
+  return new Intl.NumberFormat('fr-FR', { maximumFractionDigits: 2 }).format(value);
+}
+
+// Résumé lisible des pièces renvoyées par le moteur (l'Observation JSON reste
+// disponible en détail plus bas dans la sortie).
+function buildObservationText(obs, modelUnit) {
+  const lines = [];
+  const parts = obs?.parts || {};
+  const names = Object.keys(parts);
+  const warnings = Array.isArray(obs?.warnings) ? obs.warnings : [];
+
+  lines.push(`${obs?.ok === false ? 'ÉCHEC' : 'OK'} — ${formatNumber(obs?.elapsed_ms ?? 0)} ms — ${names.length} pièce(s) — unité: ${modelUnit || unit}`);
+  for (const name of names) {
+    const inv = parts[name] || {};
+    const size = Array.isArray(inv.size) ? inv.size.map((v) => formatNumber(v)).join(' × ') : '—';
+    lines.push(`• ${name}: ${size}  (${inv.faces ?? '—'} faces, volume ${formatNumber(inv.volume ?? 0)})`);
+  }
+  if (warnings.length) {
+    lines.push('', `Avertissements (${warnings.length}):`);
+    // Regrouper les avertissements identiques pour éviter 15 lignes dupliquées
+    const counts = new Map();
+    for (const w of warnings) counts.set(w, (counts.get(w) || 0) + 1);
+    for (const [msg, count] of counts) lines.push(`  ⚠ ${msg}${count > 1 ? ` (×${count})` : ''}`);
+  }
+  return lines.join('\n');
 }
 
 // ---------------------------------------------------------------------------
-// Moteur Sculta (chargé localement depuis le bundle Vite — pas de CDN)
+// Moteur Sculta (WASM chargé localement depuis le bundle Vite — pas de CDN)
 // ---------------------------------------------------------------------------
 
 async function initEngine() {
   setStatus('loading', 'Chargement du moteur Sculta (WASM local)…');
   try {
-    // loadSculta() sans argument charge automatiquement wasm/sculta.wasm depuis le bundle
-    engine = await loadSculta();
+    // Source explicite : public/sculta.wasm (servi par Vite).
+    // Le moteur n'est JAMAIS recréé ensuite — le recréer invaliderait les sessions.
+    engine = await loadSculta(WASM_URL);
     session = engine.createSession();
-    session.setUnit(lastUnit);
-    setStatus('ready', 'Moteur Sculta prêt (WASM local)');
     await refreshSpec();
+    setStatus('ready', 'Moteur Sculta prêt (WASM local)');
+    updateSelectionHint();
   } catch (err) {
     showError(`Impossible de charger le moteur WASM: ${err.message}`);
   }
@@ -161,8 +231,26 @@ async function refreshSpec() {
   }
 }
 
+// Exécution transactionnelle : on ne touche pas à la session existante tant que
+// le script n'a pas été validé sur une session de travail jetable. Cela évite
+// que des pièces de l'exécution précédente restent affichées (ou que la scène
+// soit partiellement mise à jour en cas d'erreur).
+function evaluateInSandbox(code) {
+  const scratch = engine.createSession();
+  try {
+    const obs = scratch.eval(code, { dialect: 'pipe', strict: true, unit });
+    const glb = scratch.exportSceneBytes('glb');
+    return { obs, glb };
+  } finally {
+    scratch.free();
+  }
+}
+
 async function runCode() {
-  if (!session) return;
+  if (!engine) {
+    showError('Le moteur Sculta n\'est pas encore prêt.');
+    return;
+  }
   const code = codeEditor.value.trim();
   if (!code) {
     showError('Veuillez entrer du code Sculta-Pipe.');
@@ -171,19 +259,30 @@ async function runCode() {
 
   setBusy(true);
   try {
-    const obs = session.eval(code, { dialect: 'pipe', strict: true, unit: lastUnit });
+    // 1) Évaluation + export GLB de la scène COMPLÈTE (toutes les pièces nommées)
+    const { obs, glb } = evaluateInSandbox(code);
 
-    showOutput(obs);
+    // 2) La scène est valide : on recrée la session de travail à partir du code
+    //    (état toujours cohérent, aucun résidu de l'exécution précédente).
+    if (session) session.free();
+    session = engine.createSession();
+    session.eval(code, { dialect: 'pipe', strict: true, unit });
+
+    // 3) Aperçu Three.js + sortie
+    await loadGlbBytes(glb);
+    showOutput(buildObservationText(obs, unit));
     if (statusRev) statusRev.textContent = `Révision: ${obs.rev ?? '—'}`;
-    if (statusElapsed) statusElapsed.textContent = `Temps: ${obs.elapsed_ms ?? '—'} ms`;
-
-    txHistory.push(obs.rev ?? Date.now().toString());
-
-    loadPreviewFromSession();
-
-    setStatus('ready', `Exécuté avec succès (${obs.elapsed_ms ?? '—'} ms)`);
+    if (statusElapsed) statusElapsed.textContent = `Temps: ${formatNumber(obs.elapsed_ms ?? 0)} ms`;
+    setStatus('ready', `Exécuté avec succès (${formatNumber(obs.elapsed_ms ?? 0)} ms)`);
   } catch (err) {
-    showError(err.message || 'Erreur inconnue lors de l\'exécution.');
+    const msg = err?.message || 'Erreur inconnue lors de l\'exécution.';
+    showError(msg);
+    // L'aperçu conserve le dernier modèle valide (ou l'état vide) : on ne
+    // laisse jamais l'overlay « Aucun modèle » par-dessus un modèle affiché.
+    if (!currentMesh) showEmptyOverlay(); else hideOverlays();
+    if (msg.includes('unexpected character')) {
+      statusMessage.textContent = `${msg} — la syntaxe Sculta-Pipe s'écrit « box(30, 30, 30) », pas « cube taille: 20 »`;
+    }
   } finally {
     setBusy(false);
   }
@@ -191,77 +290,90 @@ async function runCode() {
 
 async function loadPreviewFromSession() {
   if (!session) return;
-
   try {
-    const bytes = session.exportBytes('glb', { part: '', size: 512 });
+    // exportSceneBytes : toutes les pièces nommées en un seul GLB
+    const bytes = session.exportSceneBytes('glb');
     await loadGlbBytes(bytes);
   } catch (err) {
     console.warn('Export scène GLB échoué:', err.message);
   }
 }
 
-async function loadGlbBytes(bytes) {
-  const blob = new Blob([bytes], { type: 'model/gltf-binary' });
-  const url = URL.createObjectURL(blob);
+function loadGlbBytes(bytes) {
+  return new Promise((resolve) => {
+    const blob = new Blob([bytes], { type: 'model/gltf-binary' });
+    const url = URL.createObjectURL(blob);
+    const loader = new GLTFLoader();
+    loader.load(
+      url,
+      (gltf) => {
+        URL.revokeObjectURL(url);
+        clearPreviewMesh();
 
-  const loader = new GLTFLoader();
-  loader.load(
-    url,
-    (gltf) => {
-      URL.revokeObjectURL(url);
-      clearPreviewMesh();
+        currentMesh = gltf.scene;
 
-      currentMesh = gltf.scene;
+        const materialCache = new Map();
+        currentMesh.traverse((child) => {
+          if (!child.isMesh) return;
+          const gltfMaterial = Array.isArray(child.material) ? child.material[0] : child.material;
 
-      // Appliquer un matériau par défaut seulement si le mesh n'en a pas déjà un
-      // Préserver les couleurs et matériaux définis dans Sculta
-      currentMesh.traverse((child) => {
-        if (child.isMesh) {
-          // Si le matériau existe déjà (exporté depuis Sculta), le garder tel quel
-          if (!child.material) {
-            child.material = new THREE.MeshStandardMaterial({
+          // Matériau MeshStandardMaterial configuré depuis le GLB (PBR : couleur,
+          // metallic, roughness conservés). On force side=DoubleSide et on active
+          // les ombres pour que le modèle se détache du fond, sans dépendre du
+          // réglage lumineux du fichier GLB.
+          let material;
+          if (gltfMaterial) {
+            const key = gltfMaterial.uuid;
+            material = materialCache.get(key);
+            if (!material) {
+              material = new THREE.MeshStandardMaterial({
+                color: gltfMaterial.color ? gltfMaterial.color.clone() : new THREE.Color(0x7c5cf5),
+                map: gltfMaterial.map || null,
+                metalness: gltfMaterial.metalness ?? 0.2,
+                roughness: gltfMaterial.roughness ?? 0.6,
+                emissive: gltfMaterial.emissive ? gltfMaterial.emissive.clone() : new THREE.Color(0x000000),
+                transparent: false,
+                side: THREE.DoubleSide,
+                flatShading: false,
+              });
+              materialCache.set(key, material);
+            }
+          } else {
+            material = new THREE.MeshStandardMaterial({
               color: 0x7c5cf5,
               roughness: 0.45,
               metalness: 0.25,
-              wireframe: wireframeOn,
               side: THREE.DoubleSide,
             });
-          } else {
-            // S'assurer que le matériau est bien visible et utilise DoubleSide
-            child.material.side = THREE.DoubleSide;
-            child.material.wireframe = wireframeOn;
-            child.material.needsUpdate = true;
           }
+
+          material.wireframe = wireframeOn;
+          material.needsUpdate = true;
+          child.material = material;
           child.castShadow = true;
           child.receiveShadow = true;
-        }
-      });
+          child.geometry.computeVertexNormals?.();
+        });
 
-      scene.add(currentMesh);
-      hideOverlays();
+        scene.add(currentMesh);
+        hideOverlays();
+        fitCameraToMesh();
 
-      // ★ Agrandir le modèle pour qu'il soit bien visible dans la preview
-      // Sculta exporte à l'échelle réelle (mètres), un personnage fait ~1.8 unité
-      // On applique un scale x10 pour un rendu confortable dans Three.js
-      const SCALE = 10;
-      currentMesh.scale.set(SCALE, SCALE, SCALE);
-      currentMesh.updateMatrixWorld();
-
-      // Compter les mailles pour le debug
-      let meshCount = 0;
-      currentMesh.traverse((child) => { if (child.isMesh) meshCount++; });
-      if (statusMessage) statusMessage.textContent = `Modèle chargé: ${meshCount} maille(s) (x${SCALE})`;
-
-      fitCameraToMesh();
-      renderer.render(scene, camera);
-    },
-    (xhr) => {},
-    (err) => {
-      URL.revokeObjectURL(url);
-      hideOverlays();
-      console.error('Chargement GLB échoué:', err);
-    }
-  );
+        // Compter les mailles pour le debug
+        let meshCount = 0;
+        currentMesh.traverse((child) => { if (child.isMesh) meshCount++; });
+        if (statusMessage) statusMessage.textContent = `Modèle chargé: ${meshCount} maille(s)`;
+        resolve();
+      },
+      (xhr) => {},
+      (err) => {
+        URL.revokeObjectURL(url);
+        hideOverlays();
+        console.error('Chargement GLB échoué:', err);
+        resolve();
+      }
+    );
+  });
 }
 
 function clearPreviewMesh() {
@@ -269,87 +381,65 @@ function clearPreviewMesh() {
     scene.remove(currentMesh);
     currentMesh.traverse((child) => {
       if (child.isMesh && child.material) {
-        child.material.dispose();
+        if (Array.isArray(child.material)) child.material.forEach((m) => m.dispose());
+        else child.material.dispose();
       }
     });
     currentMesh = null;
   }
-  // Ne pas afficher l'overlay vide ici — il est géré par hideOverlays()
-  // pour éviter qu'il ne reste coincé au-dessus du canvas
-  hideOverlays();
+  // L'overlay « aucun modèle » est géré explicitement par hideOverlays() /
+  // showEmptyOverlay() pour ne jamais rester coincé au-dessus du canvas.
 }
 
 // ---------------------------------------------------------------------------
 // Three.js — Preview 3D (rendu stable, écran non noir)
+//
+// Deux réglages cassaient le rendu :
+//  1. Le modèle était agrandi ×10 alors que la scène (sol 1000, grille 200,
+//     brouillard de lumière, caméra near/far) est en unités métriques. À
+//     l'échelle ×10, le sol et la grille passaient DERRIÈRE la caméra et
+//     n'avaient plus de surface visible → une grande bande noire sous le modèle.
+//     Le GLB est déjà en mètres : on le garde à l'échelle réelle.
+//  2. Le sol était une simple PlaneGeometry (face avant uniquement) ; vue
+//     depuis dessous, elle disparaît et laisse un vide noir. Il est désormais
+//     relatif au modèle (Taille adaptée, double face, damier discret).
 // ---------------------------------------------------------------------------
 
 function initThree() {
   const wrap = previewWrap;
-  const width = wrap.clientWidth || 600;
-  const height = wrap.clientHeight || 400;
+  const width = Math.max(wrap.clientWidth, 1);
+  const height = Math.max(wrap.clientHeight, 1);
 
   scene = new THREE.Scene();
   scene.background = new THREE.Color(0x0b0d14);
-  scene.fog = null;
 
-  camera = new THREE.PerspectiveCamera(45, width / height, 0.1, 5000);
-  camera.position.set(60, 60, 100);
+  camera = new THREE.PerspectiveCamera(45, width / height, 0.001, 200);
+  camera.position.set(1, 0.8, 1.2);
 
   renderer = new THREE.WebGLRenderer({ canvas: previewCanvas, antialias: true, alpha: false });
-  renderer.setSize(width, height);
   renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
-  renderer.shadowMap.enabled = true;
-  renderer.shadowMap.type = THREE.PCFShadowMap;
+  renderer.setSize(width, height, false);
   renderer.outputColorSpace = THREE.SRGBColorSpace;
+  // NeutralToneMapping conserve les couleurs PBR du GLB (l'ACES délavait les
+  // tissus clairs et rendait les bases sombres complètement noires).
+  renderer.toneMapping = THREE.NeutralToneMapping;
+  renderer.toneMappingExposure = 1.0;
 
-  // Lumière ambiante plus forte pour voir tous les détails
-  const ambient = new THREE.AmbientLight(0xffffff, 0.6);
-  scene.add(ambient);
+  // Éclairage neutre : ambiance + une clé et un contre-jour, sans sur-exposition
+  scene.add(new THREE.AmbientLight(0xffffff, 0.55));
+  scene.add(new THREE.HemisphereLight(0xdfe6ff, 0x30343f, 0.75));
 
-  // Lumière hémisphérique pour un éclairage doux global
-  const hemiLight = new THREE.HemisphereLight(0xffffff, 0x444444, 0.8);
-  scene.add(hemiLight);
+  const keyLight = new THREE.DirectionalLight(0xffffff, 1.25);
+  keyLight.position.set(2, 3, 2);
+  scene.add(keyLight);
 
-  // Lumière directionnelle principale (soleil)
-  const dirLight = new THREE.DirectionalLight(0xffffff, 1.2);
-  dirLight.position.set(50, 80, 50);
-  dirLight.castShadow = true;
-  dirLight.shadow.mapSize.width = 2048;
-  dirLight.shadow.mapSize.height = 2048;
-  dirLight.shadow.camera.near = 0.5;
-  dirLight.shadow.camera.far = 1000;
-  dirLight.shadow.camera.left = -120;
-  dirLight.shadow.camera.right = 120;
-  dirLight.shadow.camera.top = 120;
-  dirLight.shadow.camera.bottom = -120;
-  scene.add(dirLight);
-
-  // Lumière de remplissage colorée (accent Sculta)
-  const fillLight = new THREE.PointLight(0x7c5cf5, 0.8);
-  fillLight.position.set(-50, 30, -50);
+  const fillLight = new THREE.DirectionalLight(0xc8d4ff, 0.35);
+  fillLight.position.set(-2, 1, -1.5);
   scene.add(fillLight);
 
-  // Lumière arrière pour détacher le modèle du fond
-  const backLight = new THREE.DirectionalLight(0xffffff, 0.4);
-  backLight.position.set(-30, 20, -60);
-  scene.add(backLight);
-
-  // Sol
-  const plane = new THREE.Mesh(
-    new THREE.PlaneGeometry(1000, 1000),
-    new THREE.MeshStandardMaterial({ color: 0x121520, roughness: 0.9 })
-  );
-  plane.rotation.x = -Math.PI / 2;
-  plane.receiveShadow = true;
-  scene.add(plane);
-
-  // Grille adaptative (taille selon le contexte)
-  const grid = new THREE.GridHelper(200, 40, 0x232838, 0x161a24);
-  scene.add(grid);
-
-  // Repère XYZ (type Blender) pour s'orienter dans l'espace 3D
-  const axes = new THREE.AxesHelper(15);
-  scene.add(axes);
+  // Groupe d'aides (sol + grille + repère) recréé à chaque nouveau modèle
+  helpersGroup = new THREE.Group();
+  scene.add(helpersGroup);
 
   controls = new OrbitControls(camera, renderer.domElement);
   controls.enableDamping = true;
@@ -357,39 +447,77 @@ function initThree() {
   controls.rotateSpeed = 0.8;
   controls.zoomSpeed = 1.2;
   controls.panSpeed = 1.0;
-  // Comportement type Blender : rotation (clic gauche), zoom (molette), pan (clic droit ou shift+clic gauche)
   controls.enableRotate = true;
   controls.enableZoom = true;
   controls.enablePan = true;
-  // Limites très permissives pour permettre de zoomer de très près ou très loin
-  controls.minDistance = 0.01;
-  controls.maxDistance = 10000;
-  // Autoriser la rotation verticale complète
+  controls.minDistance = 0.001;
+  controls.maxDistance = 1000;
   controls.minPolarAngle = 0;
   controls.maxPolarAngle = Math.PI;
 
   animate();
 }
 
+function buildHelpers(box) {
+  if (!helpersGroup) return;
+  // Nettoyage du groupe précédent
+  while (helpersGroup.children.length) {
+    const child = helpersGroup.children.pop();
+    child.geometry?.dispose?.();
+    if (Array.isArray(child.material)) child.material.forEach((m) => m.dispose());
+    else child.material?.dispose?.();
+  }
+
+  const center = box.getCenter(new THREE.Vector3());
+  const size = box.getSize(new THREE.Vector3());
+  const maxDim = Math.max(size.x, size.y, size.z, 0.001);
+
+  // Sol volontairement proche de la couleur de fond : il donne un point d'appui
+  // (contacts, ombre portée douce) sans créer de bande grise dans la vue.
+  const planeSize = maxDim * 6;
+  const plane = new THREE.Mesh(
+    new THREE.PlaneGeometry(planeSize, planeSize),
+    new THREE.MeshStandardMaterial({
+      color: 0x0e1119,
+      roughness: 1.0,
+      metalness: 0.0,
+      side: THREE.DoubleSide,
+    })
+  );
+  plane.rotation.x = -Math.PI / 2;
+  plane.position.set(center.x, box.min.y, center.z);
+  helpersGroup.add(plane);
+
+  // Grille fine, presque invisible, alignée sur la base du modèle
+  const grid = new THREE.GridHelper(planeSize, 20, 0x2a3150, 0x171c2a);
+  grid.position.set(center.x, box.min.y + maxDim * 0.0004, center.z);
+  grid.material.opacity = 0.7;
+  grid.material.transparent = true;
+  helpersGroup.add(grid);
+
+  // Repère XYZ discret aux pieds du modèle
+  const axes = new THREE.AxesHelper(maxDim * 1.1);
+  axes.position.set(box.min.x, box.min.y, box.min.z);
+  helpersGroup.add(axes);
+}
+
 function animate() {
-  rafId = requestAnimationFrame(animate);
+  requestAnimationFrame(animate);
   if (controls) controls.update();
   if (orbitOn && currentMesh) {
     currentMesh.rotation.y += 0.006;
   }
-  renderer.render(scene, camera);
+  if (renderer && scene && camera) renderer.render(scene, camera);
 }
 
 function fitCameraToMesh() {
   if (!currentMesh || !camera || !controls) return;
 
-  // Calculer les bounds du modèle en parcourant tous les enfants
   const box = new THREE.Box3().setFromObject(currentMesh);
 
-  // Vérifier que la box est valide (pas vide)
   if (box.isEmpty()) {
-    // Modèle vide, position par défaut
-    camera.position.set(0, 0, 10);
+    showEmptyOverlay();
+    camera.position.set(1, 0.8, 1.2);
     controls.target.set(0, 0, 0);
     controls.update();
     return;
@@ -397,36 +525,58 @@ function fitCameraToMesh() {
 
   const center = box.getCenter(new THREE.Vector3());
   const size = box.getSize(new THREE.Vector3());
-  const maxDim = Math.max(size.x, size.y, size.z, 0.1);
 
-  // Distance de cadrage : assez loin pour voir tout le modèle
+  // Ajustement exact : on projette les 8 coins de la boîte pour connaître la
+  // distance minimale qui les garde tous dans le cadre (large ou haut).
   const fov = (camera.fov * Math.PI) / 180;
-  const dist = (maxDim / (2 * Math.tan(fov / 2))) * 1.8;
+  const aspect = camera.aspect || (previewWrap.clientWidth || 1) / (previewWrap.clientHeight || 1);
+  const tanV = Math.tan(fov / 2);
+  const tanH = tanV * aspect;
+  const direction = new THREE.Vector3(0.85, 0.72, 1.15).normalize();
 
-  // Positionner la caméra en haut-à-droite du modèle (vue isométrique type Blender)
-  camera.position.set(
-    center.x + dist * 0.5,
-    center.y + dist * 0.5,
-    center.z + dist * 0.8
-  );
+  // Base orthonormée de la caméra
+  const forward = direction.clone().negate();
+  const right = new THREE.Vector3().crossVectors(forward, new THREE.Vector3(0, 1, 0)).normalize();
+  const up = new THREE.Vector3().crossVectors(right, forward).normalize();
+
+  let dist = 0;
+  const corner = new THREE.Vector3();
+  for (let i = 0; i < 8; i++) {
+    corner.set(
+      i & 1 ? box.max.x : box.min.x,
+      i & 2 ? box.max.y : box.min.y,
+      i & 4 ? box.max.z : box.min.z
+    ).sub(center);
+    const depth = corner.dot(forward);           // composante le long de l'axe caméra
+    // distance nécessaire pour rentrer dans le cadre horizontal / vertical
+    dist = Math.max(dist, Math.abs(corner.dot(right)) / tanH - depth);
+    dist = Math.max(dist, Math.abs(corner.dot(up)) / tanV - depth);
+  }
+  dist *= 1.18;   // marge confortable autour du modèle
+  dist = Math.max(dist, size.length() * 0.2, 1e-5);
+
+  // Vue isométrique type Blender (dessus, légèrement à droite et devant)
+  camera.position.copy(center).addScaledVector(direction, dist);
+  camera.near = Math.max(dist / 2000, 0.0001);
+  camera.far = Math.max(dist * 100, 10);
+  camera.updateProjectionMatrix();
+
   controls.target.copy(center);
-
-  // Limites de distance permissives pour zoomer librement
-  controls.minDistance = Math.max(maxDim * 0.05, 0.01);
-  controls.maxDistance = Math.max(maxDim * 100, 100);
-
+  controls.minDistance = Math.max(dist / 50, 1e-5);
+  controls.maxDistance = Math.max(dist * 50, 1);
   controls.update();
+
+  buildHelpers(box);
   renderer.render(scene, camera);
 }
 
 function onWindowResize() {
   if (!camera || !renderer) return;
-  const wrap = previewWrap;
-  const width = wrap.clientWidth || 600;
-  const height = wrap.clientHeight || 400;
+  const width = Math.max(previewWrap.clientWidth, 1);
+  const height = Math.max(previewWrap.clientHeight, 1);
   camera.aspect = width / height;
   camera.updateProjectionMatrix();
-  renderer.setSize(width, height);
+  renderer.setSize(width, height, false);
   renderer.render(scene, camera);
 }
 
@@ -435,20 +585,27 @@ function onWindowResize() {
 // ---------------------------------------------------------------------------
 
 async function exportFormat(format) {
-  if (!session) return;
+  if (!session) {
+    showError('Aucune scène à exporter : exécutez d\'abord du code.');
+    return;
+  }
   setBusy(true);
   try {
     const ext = format.replace(/^\./, '').toLowerCase();
-    let bytes;
+    const mime = {
+      glb: 'model/gltf-binary',
+      stl: 'model/stl',
+      step: 'application/step',
+      png: 'image/png',
+    }[ext] || 'application/octet-stream';
 
-    if (ext === 'png') {
-      bytes = session.exportBytes('png', { part: '', size: 1024, view: 'quad' });
-    } else {
-      bytes = session.exportBytes(ext, { part: '', size: 1024 });
-    }
+    // Export de TOUTES les pièces (scène), pas seulement de la dernière
+    const bytes = ext === 'png'
+      ? session.exportScenePngBytes(1024, 'quad')
+      : session.exportSceneBytes(ext);
 
     const filename = `sculta-model-${Date.now()}.${ext}`;
-    downloadBlob(bytes, filename);
+    downloadBlob(bytes, filename, mime);
     setStatus('ready', `Exporté: ${filename}`);
   } catch (err) {
     showError(`Export ${format} échoué: ${err.message}`);
@@ -462,15 +619,16 @@ async function exportFormat(format) {
 // ---------------------------------------------------------------------------
 
 async function undo() {
-  if (!session || txHistory.length === 0) return;
   setBusy(true);
   try {
-    txHistory.pop();
-    const tag = txHistory.length > 0 ? txHistory[txHistory.length - 1] : 'default';
-    const res = session.tx('rollback', String(tag));
+    if (!session) {
+      showError('Aucune session à annuler.');
+      return;
+    }
+    const res = session.tx('undo');
     showOutput(res);
-    if (statusRev) statusRev.textContent = `Révision: ${res.rev ?? '—'}`;
-    loadPreviewFromSession();
+    // Après un undo, la session courante peut être vide : on rafraîchit l'aperçu.
+    try { await loadPreviewFromSession(); } catch (_) { clearPreviewMesh(); showEmptyOverlay(); }
     setStatus('ready', 'Annulé');
   } catch (err) {
     showError(`Annulation échouée: ${err.message}`);
@@ -480,17 +638,18 @@ async function undo() {
 }
 
 async function resetSession() {
-  if (!session) return;
-  if (!confirm('Réinitialiser la session ? Tout le code et l’historique seront perdus.')) return;
+  if (!engine) return;
+  if (!confirm('Réinitialiser la session ? Tout le code et l’historique seront perdus.')) return;
   setBusy(true);
   try {
-    session.free();
+    if (session) session.free();
     session = engine.createSession();
-    session.setUnit(lastUnit);
-    txHistory = [];
+    session.setUnit(unit);
     codeEditor.value = '';
     if (outputJson) outputJson.textContent = '{} // Session réinitialisée';
     clearPreviewMesh();
+    showEmptyOverlay();
+    if (helpersGroup) buildHelpers(new THREE.Box3(new THREE.Vector3(-1, 0, -1), new THREE.Vector3(1, 1, 1)));
     if (statusRev) statusRev.textContent = 'Révision: —';
     if (statusElapsed) statusElapsed.textContent = 'Temps: — ms';
     setStatus('ready', 'Session réinitialisée');
@@ -518,9 +677,17 @@ function renderExamples() {
     btn.addEventListener('click', () => {
       codeEditor.value = ex.code;
       codeEditor.focus();
+      updateSelectionHint();
     });
     exampleGrid.appendChild(btn);
   });
+}
+
+function updateSelectionHint() {
+  const hint = $('editor-hint');
+  if (hint) {
+    hint.innerHTML = 'Les dimensions sont exprimées dans l’unité sélectionnée (<kbd>' + unit + '</kbd>). <kbd>Ctrl</kbd>+<kbd>Entrée</kbd> pour exécuter.';
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -587,10 +754,12 @@ function bindEvents() {
   btnReset.addEventListener('click', resetSession);
 
   unitSelect.addEventListener('change', (e) => {
-    lastUnit = e.target.value;
+    unit = e.target.value;
     if (session) {
-      try { session.setUnit(lastUnit); } catch (_) {}
+      try { session.setUnit(unit); } catch (_) {}
     }
+    updateSelectionHint();
+    setStatus('ready', `Unité du modèle : ${unit}`);
   });
 
   btnOrbit.addEventListener('click', () => {
@@ -602,9 +771,8 @@ function bindEvents() {
     btnWireframe.classList.toggle('active', wireframeOn);
     if (currentMesh) {
       currentMesh.traverse((child) => {
-        if (child.isMesh) child.material.wireframe = wireframeOn;
+        if (child.isMesh && child.material) child.material.wireframe = wireframeOn;
       });
-      renderer.render(scene, camera);
     }
   });
   btnFit.addEventListener('click', fitCameraToMesh);
@@ -643,6 +811,5 @@ main().catch((err) => {
 
 // Nettoyage à la fermeture
 window.addEventListener('beforeunload', () => {
-  if (rafId) cancelAnimationFrame(rafId);
   if (session) session.free();
 });
