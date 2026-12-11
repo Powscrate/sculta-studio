@@ -27,3 +27,4 @@ dist-ssr
 .r4/
 .verify/
 shots/
+*.sculta
