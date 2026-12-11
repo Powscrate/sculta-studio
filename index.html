@@ -1,0 +1,164 @@
+<!doctype html>
+<html lang="fr">
+  <head>
+    <meta charset="UTF-8" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Sculta Studio — Modélisation 3D par le code</title>
+  </head>
+  <body>
+    <div id="app">
+      <header class="toolbar">
+        <div class="toolbar-brand">
+          <span class="brand-dot"></span>
+          <strong>Sculta Studio</strong>
+          <span class="brand-sub">WASM • Sculta-Pipe • Three.js</span>
+        </div>
+
+        <div class="toolbar-group">
+          <button id="btn-run" class="btn btn-primary" title="Exécuter le code (Ctrl+Entrée)">
+            <span>▶</span> Exécuter
+          </button>
+          <button id="btn-spec" class="btn" title="Voir la référence du langage">
+            <span>📖</span> Spéc
+          </button>
+        </div>
+
+        <div class="toolbar-group">
+          <button id="btn-export-glb" class="btn btn-export" title="Exporter .glb">.GLB</button>
+          <button id="btn-export-stl" class="btn btn-export" title="Exporter .stl">.STL</button>
+          <button id="btn-export-step" class="btn btn-export" title="Exporter .step">.STEP</button>
+          <button id="btn-export-png" class="btn btn-export" title="Exporter aperçu .png">.PNG</button>
+        </div>
+
+        <div class="toolbar-group">
+          <button id="btn-undo" class="btn" title="Annuler (Ctrl+Z)">↩ Annuler</button>
+          <button id="btn-reset" class="btn btn-danger" title="Réinitialiser la session">🗑 Reset</button>
+        </div>
+
+        <div class="toolbar-unit">
+          <label for="unit-select">Unité&nbsp;</label>
+          <select id="unit-select">
+            <option value="mm">mm</option>
+            <option value="cm" selected>cm</option>
+            <option value="m">m</option>
+            <option value="in">in</option>
+          </select>
+        </div>
+
+        <div class="toolbar-status" id="toolbar-status">
+          <span class="status-dot status-dot--idle"></span>
+          <span>Chargement du moteur…</span>
+        </div>
+      </header>
+
+      <main class="split">
+        <aside class="panel panel-left">
+          <div class="panel-section">
+            <div class="panel-section-header">
+              <h3>Exemples</h3>
+              <span class="panel-hint">Cliquez pour insérer du code</span>
+            </div>
+            <div class="example-grid" id="example-grid"></div>
+          </div>
+
+          <div class="panel-section panel-section--grow">
+            <div class="panel-section-header">
+              <h3>Éditeur Sculta-Pipe</h3>
+              <button id="btn-clear-editor" class="btn btn-sm btn-secondary" title="Vider">Vider</button>
+            </div>
+            <div class="code-wrap">
+              <textarea id="code-editor" spellcheck="false" wrap="off" placeholder="// Écrivez votre code Sculta-Pipe ici&#10;// Exemple: cube taille: 20"></textarea>
+            </div>
+            <div id="editor-hint" class="editor-hint">Astuce : <kbd>Ctrl</kbd>+<kbd>Entrée</kbd> pour exécuter.</div>
+          </div>
+        </aside>
+
+        <section class="panel panel-right">
+          <div class="preview-wrap" id="preview-wrap">
+            <canvas id="preview-canvas" class="preview-canvas"></canvas>
+            <div class="preview-overlay" id="preview-overlay">
+              <div class="preview-empty">
+                <span class="preview-empty-icon">⬡</span>
+                <p>Aucun modèle affiché.<br>Écrivez du code et cliquez sur <strong>Exécuter</strong>.</p>
+              </div>
+            </div>
+            <div class="preview-controls">
+              <button id="btn-orbit" class="btn btn-sm btn-toggle" title="Rotation automatique">🔄 Orbit</button>
+              <button id="btn-wireframe" class="btn btn-sm btn-toggle" title="Fil de fer">🕸 Fil de fer</button>
+              <button id="btn-fit" class="btn btn-sm" title="Ajuster à l'écran">⤢ Ajuster</button>
+            </div>
+            <div id="preview-loading" class="preview-loading">
+              <div class="spinner"></div>
+              <span>Génération du modèle…</span>
+            </div>
+          </div>
+
+          <div class="panel-section panel-section--compact">
+            <div class="panel-section-header">
+              <h3>Observation (sortie)</h3>
+            </div>
+            <div class="output-wrap">
+              <pre id="output-json" class="output-json">{} // Le résultat JSON apparaît ici</pre>
+            </div>
+          </div>
+        </section>
+      </main>
+
+      <footer class="statusbar">
+        <div id="status-left" class="statusbar-section">
+          <span id="status-rev">Révision: —</span>
+          <span class="statusbar-sep">•</span>
+          <span id="status-elapsed">Temps: — ms</span>
+        </div>
+        <div id="status-right" class="statusbar-section">
+          <span id="status-message">Prêt</span>
+        </div>
+      </footer>
+
+      <dialog id="modal-spec" class="modal">
+        <div class="modal-backdrop" id="modal-spec-backdrop"></div>
+        <div class="modal-panel">
+          <div class="modal-header">
+            <h3>Référence Sculta-Pipe</h3>
+            <button class="modal-close" id="btn-close-spec">×</button>
+          </div>
+          <div class="modal-content">
+            <div class="spec-controls">
+              <label>Dialecte&nbsp;</label>
+              <select id="spec-dialect">
+                <option value="pipe">pipe</option>
+                <option value="compact">compact</option>
+              </select>
+              <button id="btn-spec-refresh" class="btn btn-sm btn-secondary">Actualiser</button>
+              <button id="btn-spec-topic" class="btn btn-sm btn-secondary">Thème…</button>
+            </div>
+            <div class="spec-text-wrap">
+              <pre id="spec-text" class="spec-text">Chargement…</pre>
+            </div>
+          </div>
+          <div class="modal-footer">
+            <button class="btn btn-primary" id="btn-spec-insert">Insérer un exemple dans l'éditeur</button>
+            <button class="btn" id="btn-spec-close">Fermer</button>
+          </div>
+        </div>
+      </dialog>
+
+      <dialog id="modal-topic" class="modal">
+        <div class="modal-backdrop" id="modal-topic-backdrop"></div>
+        <div class="modal-panel">
+          <div class="modal-header">
+            <h3>Spécificité par domaine</h3>
+            <button class="modal-close" id="btn-close-topic">×</button>
+          </div>
+          <div class="modal-content">
+            <p class="topic-hint">Choisissez un domaine pour obtenir la spécification ciblée :</p>
+            <div class="topic-grid" id="topic-grid"></div>
+          </div>
+        </div>
+      </dialog>
+    </div>
+
+    <script type="module" src="/src/main.js"></script>
+  </body>
+</html>
