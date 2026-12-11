@@ -276,7 +276,10 @@ a:focus-visible,
 
 .panel-left {
   width: 430px;
-  min-width: 340px;
+  /* La largeur est pilotée par le séparateur (src/resizers.js) : le flex ne
+     doit pas la comprimer, sinon le style en ligne et le rendu divergent. */
+  flex: 0 0 auto;
+  min-width: 280px;
   max-width: 60%;
   background: var(--surface);
   border-right: 1px solid var(--border);
@@ -284,14 +287,62 @@ a:focus-visible,
   flex-direction: column;
 }
 
-.panel-right {
-  flex: 1;
+.panel-center {
+  flex: 1 1 auto;
+  min-width: 240px;
   background: var(--bg);
   border-right: none;
   display: flex;
   flex-direction: column;
   min-height: 0;
 }
+
+/* Colonne d'édition : pleine hauteur, à droite de la vue 3D. */
+.panel-inspector {
+  width: 370px;
+  min-width: 300px;
+  max-width: 620px;
+  flex-shrink: 0;
+  background: var(--surface);
+  border-left: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.panel-inspector[hidden] { display: none; }
+
+/* ==========================================================================
+   Séparateurs redimensionnables
+   ========================================================================== */
+.gutter {
+  position: relative;
+  flex: 0 0 6px;
+  background: var(--border);
+  cursor: col-resize;
+  touch-action: none;
+  transition: background 0.15s;
+}
+.gutter::after {
+  /* Zone de saisie élargie : 6 px visuels, 12 px de zone active */
+  content: '';
+  position: absolute;
+  inset: 0 -3px;
+}
+.gutter:hover, .gutter.dragging { background: var(--accent); }
+.gutter:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+/* Un séparateur qui garde le focus après un glissement afficherait un liseré
+   permanent : on le neutralise une fois le geste terminé. */
+.gutter:not(:focus-visible) { outline: none; }
+.gutter--h {
+  /* Le séparateur de droite est horizontal dans sa position… mais vertical
+     dans son effet : il règle la largeur de l'inspecteur. */
+  cursor: col-resize;
+}
+body.resizing-col { cursor: col-resize !important; user-select: none; }
+body.resizing-col * { pointer-events: none; }
 
 .panel-section {
   border-bottom: 1px solid var(--border);
@@ -302,6 +353,23 @@ a:focus-visible,
 }
 
 .panel-section--grow { flex: 1 1 0; min-height: 0; }
+.panel-section.output-panel {
+  /* La sortie est un journal : elle absorbe l'espace libre de la colonne, donc
+     aucun vide mort sous les réglages, mais elle ne descend jamais sous 108 px. */
+  flex: 1 1 auto;
+  min-height: 108px;
+  background: var(--code-bg);
+  border-bottom: none;
+  border-top: 1px solid var(--border);
+}
+/* Le cadre interne disparaît : la section entière se lit comme la console. */
+.output-panel .output-wrap {
+  border: none;
+  border-radius: 0;
+  margin: 0;
+  background: transparent;
+  padding: 0 12px 10px;
+}
 .panel-section--compact {
   height: 200px;
   min-height: 96px;
@@ -840,21 +908,13 @@ a:focus-visible,
 
 .preview-canvas.picking { cursor: crosshair !important; }
 
-.inspector {
-  /* Hauteur dictée par le contenu (jusqu'à 55 % de la colonne), pour que les
-     paramètres visibles soient tous accessibles sans deviner qu'on peut
-     défiler. Reste redimensionnable à la souris. */
-  flex: 0 1 auto;
-  min-height: 150px;
-  max-height: 55%;
-  resize: vertical;
-  display: flex;
-  flex-direction: column;
-  background: var(--surface);
-  border-top: 2px solid var(--border);
-  overflow: hidden;
-}
-.inspector[hidden] { display: none; }
+/* Plus qu'un contenu : le conteneur est désormais la colonne `.panel-inspector`. */
+.inspector { display: contents; }
+
+/* Sans sélection, la colonne disparaît : le séparateur droit aussi, sinon il
+   resterait un trait orphelin collé au bord de la fenêtre. */
+#inspector[hidden] ~ .gutter { display: none; }
+.split:has(#inspector[hidden]) #gutter-right { display: none; }
 
 .inspector-head {
   display: flex;
@@ -897,7 +957,10 @@ a:focus-visible,
 }
 
 .inspector-body {
-  flex: 1;
+  /* Le corps se dimensionne sur son contenu et défile au-delà : l'espace libre
+     restant va à la sortie, plutôt que de laisser un grand vide sous les
+     réglages. */
+  flex: 0 1 auto;
   min-height: 0;
   overflow-y: auto;
   padding: 10px 12px 12px;

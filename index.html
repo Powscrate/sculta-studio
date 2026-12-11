@@ -75,7 +75,10 @@
           </div>
         </aside>
 
-        <section class="panel panel-right">
+        <div class="gutter gutter--v" id="gutter-left" role="separator" aria-orientation="vertical"
+             aria-label="Redimensionner le panneau de gauche" tabindex="0"></div>
+
+        <section class="panel panel-center">
           <div class="preview-wrap" id="preview-wrap">
             <canvas id="preview-canvas" class="preview-canvas" tabindex="0"
                       role="application"
@@ -101,8 +104,12 @@
             </div>
             <div id="pick-hint" class="pick-hint">Cliquez un objet pour le modifier</div>
           </div>
+        </section>
 
-          <div id="inspector" class="inspector" hidden>
+        <div class="gutter gutter--h" id="gutter-right" role="separator" aria-orientation="vertical"
+             aria-label="Redimensionner l'inspecteur" tabindex="0"></div>
+
+        <aside id="inspector" class="panel panel-inspector" hidden>
             <div class="inspector-head">
               <div class="inspector-title">
                 <span id="inspector-icon" class="inspector-icon">◈</span>
@@ -135,9 +142,8 @@
                         title="Annuler la dernière modification">↶ Annuler</button>
               </span>
             </div>
-          </div>
 
-          <div class="panel-section panel-section--compact">
+          <div class="panel-section panel-section--compact output-panel">
             <div class="panel-section-header">
               <h3>Observation (sortie)</h3>
               <span class="panel-hint" id="output-summary"></span>
@@ -146,7 +152,7 @@
               <pre id="output-json" class="output-json" aria-live="polite">{} // Le résultat JSON apparaît ici</pre>
             </div>
           </div>
-        </section>
+        </aside>
       </main>
 
       <footer class="statusbar">

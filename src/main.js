@@ -12,6 +12,7 @@ import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { createInspector } from './inspector-ui.js';
 import { createSceneUI } from './scene-ui.js';
+import { createResizers } from './resizers.js';
 
 // URL explicite du binaire WASM embarqué dans le bundle Vite (public/sculta.wasm).
 // On ne dépend pas de la résolution interne de sculta-3d, qui peut échouer selon
@@ -76,6 +77,7 @@ let isLoading     = false;
 let unit          = 'cm';   // Unité courante (m, cm, mm, um, in, ft)
 let inspector      = null;  // Inspecteur « clic pour éditer » (créé après initThree)
 let sceneUI        = null;  // Création / suppression / modificateurs
+let resizers       = null;  // Séparateurs redimensionnables
 // Historique d'annulation unifié : chaque entrée est un code complet.
 // Il couvre les réglages de l'inspecteur ET les changements de structure
 // (création, suppression, ajout/retrait de modificateur).
@@ -962,7 +964,7 @@ function bindEvents() {
     }
   });
   btnFit.addEventListener('click', fitCameraToMesh);
-  window.addEventListener('resize', onWindowResize);
+  window.addEventListener('resize', () => { onWindowResize(); resizers?.syncForViewport(); });
   // Le canvas change de taille quand l'inspecteur s'ouvre/se ferme : sans ça
   // la caméra garde l'ancien ratio et le modèle apparaît étiré ou rogné.
   if (typeof ResizeObserver !== 'undefined') {
@@ -1042,6 +1044,10 @@ async function main() {
   bindEvents();
   captureOriginalTitles();
   updateActionStates();
+  resizers = createResizers({ onResize: () => onWindowResize() });
+  resizers.bind();
+  resizers.syncForViewport();
+
   await initEngine();
   // Le code d'exemple éventuellement pré-rempli doit être inspectable
   inspector?.setSource(codeEditor.value);
