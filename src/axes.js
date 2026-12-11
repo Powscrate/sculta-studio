@@ -1,32 +1,79 @@
 /**
- * Sculta Studio — Correspondance des repères
+ * Sculta Studio — Correspondance des repères ET DES UNITÉS
  *
- * Deux repères cohabitent dans l'application :
+ * Trois choses différentes cohabitent dans l'application :
  *
- *   • Sculta / le code : millimètres, Z vers le haut
- *   • Three.js / le GLB : mètres, Y vers le haut
+ *   • le CODE Sculta      : nombres dans l'unité du modèle (mm/cm/m…), Z vers le haut
+ *   • la SCÈNE Three.js   : mètres, Y vers le haut
+ *   • le GLB exporté      : toujours des mètres (la spec glTF l'impose)
  *
- * Le passage de l'un à l'autre est une simple rotation de −90° autour de X :
+ * Le piège qui a fait « sauter » les objets au relâchement : le code n'est PAS
+ * forcément en millimètres. Un modèle sans `units("mm")` est lu dans l'unité
+ * choisie dans la barre d'outils (cm par défaut). Écrire `move(634.6)` y
+ * déplace donc de 634,6 cm, pas de 634,6 mm — dix fois plus loin.
  *
- *   X_three =  X_sculta / 1000
- *   Y_three =  Z_sculta / 1000
- *   Z_three = −Y_sculta / 1000
+ * Toutes les conversions passent donc par ce module, et toutes acceptent
+ * l'unité du modèle. Une seule échelle, jamais deux.
  *
- * Confondre les deux est la source des bugs les plus vicieux : une poignée
- * « Y » qui déplace selon Z, un pivot de rotation envoyé au mauvais endroit,
- * un objet qui part à des kilomètres. Tout passe donc par ce module.
+ * Le passage des repères est une rotation de −90° autour de X :
+ *
+ *   X_three =  X_sculta * k
+ *   Y_three =  Z_sculta * k
+ *   Z_three = −Y_sculta * k
+ *
+ * où `k` = nombre de mètres par unité du modèle (mm → 0.001, cm → 0.01, m → 1).
  */
 
 import * as THREE from 'three';
 
-/** Point Sculta (mm) → point Three (m). */
-export function scultaToThree(v) {
-  return new THREE.Vector3(v[0] / 1000, v[2] / 1000, -v[1] / 1000);
+/** Combien de mètres vaut une unité du modèle. */
+export const METERS_PER_UNIT = {
+  m: 1,
+  cm: 0.01,
+  mm: 0.001,
+  um: 0.000001,
+  in: 0.0254,
+  ft: 0.3048,
+};
+
+/** Grandeur lisible d'une unité de modèle, pour le texte (« mm » → mm). */
+const UNIT_HEIGHT_MM = { m: 1000, cm: 10, mm: 1, um: 0.001, in: 25.4, ft: 304.8 };
+
+/** Nombre de mètres par unité. Inconnue → mètres (comportement du moteur). */
+export function metersPerUnit(unit) {
+  return METERS_PER_UNIT[String(unit || '').toLowerCase()] ?? 1;
 }
 
-/** Point Three (m) → point Sculta (mm). */
-export function threeToSculta(v) {
-  return [v.x * 1000, -v.z * 1000, v.y * 1000];
+/** Inverse : combien d'unités du modèle pour un mètre. */
+export function unitsPerMeter(unit) {
+  return 1 / metersPerUnit(unit);
+}
+
+/** Combien de millimètres vaut une unité du modèle (mm → 1, cm → 10). */
+export function mmPerUnit(unit) {
+  return UNIT_HEIGHT_MM[String(unit || '').toLowerCase()] ?? 1000;
+}
+
+/**
+ * Unité déclarée en tête du code (`units("cm")`), sinon `fallback`.
+ * Le code est la source de vérité : c'est lui que le moteur lit.
+ */
+export function unitFromCode(code, fallback = 'm') {
+  const m = /^\s*units\s*\(\s*["']([a-zA-Zµ]+)["']\s*\)/m.exec(String(code || ''));
+  const u = m?.[1]?.toLowerCase();
+  return u && METERS_PER_UNIT[u] ? u : fallback;
+}
+
+/** Point Sculta (unités du modèle) → point Three (m). */
+export function scultaToThree(v, unit = 'm') {
+  const k = metersPerUnit(unit);
+  return new THREE.Vector3(v[0] * k, v[2] * k, -v[1] * k);
+}
+
+/** Point Three (m) → point Sculta (unités du modèle). */
+export function threeToSculta(v, unit = 'm') {
+  const k = unitsPerMeter(unit);
+  return [v.x * k, -v.z * k, v.y * k];
 }
 
 /** Directions unitaires des trois axes, exprimées dans chaque repère. */

@@ -16,6 +16,7 @@ import { createResizers } from './resizers.js';
 import { createGizmo } from './gizmo.js';
 import { readTransform } from './transform.js';
 import { findPartAssignments } from './inspector.js';
+import { metersPerUnit, unitsPerMeter, unitFromCode } from './axes.js';
 
 // URL explicite du binaire WASM embarqué dans le bundle Vite (public/sculta.wasm).
 // On ne dépend pas de la résolution interne de sculta-3d, qui peut échouer selon
@@ -158,7 +159,11 @@ function previewTransform(code, info) {
   const S = new THREE.Matrix4().makeScale(d.scale[0], d.scale[2], d.scale[1]);
   const toPivot = new THREE.Matrix4().makeTranslation(-pivotThree.x, -pivotThree.y, -pivotThree.z);
   const backPivot = new THREE.Matrix4().makeTranslation(pivotThree.x, pivotThree.y, pivotThree.z);
-  const T = new THREE.Matrix4().makeTranslation(d.position[0] / 1000, d.position[2] / 1000, -d.position[1] / 1000);
+  // La position est exprimée dans l'unité DU CODE (cm par défaut, ou celle de
+  // `units("…")`) : on la traduit en mètres avec la même échelle que le
+  // moteur, sinon l'aperçu et le résultat final divergent d'un facteur 10.
+  const k = metersPerUnit(unitFromCode(codeEditor.value, unit));
+  const T = new THREE.Matrix4().makeTranslation(d.position[0] * k, d.position[2] * k, -d.position[1] * k);
 
   const world = T.multiply(backPivot).multiply(S).multiply(R).multiply(toPivot);
 
@@ -1033,7 +1038,17 @@ function bindEvents() {
 
   unitSelect.addEventListener('change', (e) => {
     unit = e.target.value;
-    if (session) {
+    // Les NOMBRES du code ne changent pas : ils sont maintenant lus dans la
+    // nouvelle unité, donc la géométrie réelle change d'échelle. Ne pas
+    // réévaluer laisserait la 3D et le code en désaccord — le geste suivant
+    // partirait d'une base fausse. Une ligne `units("…")` dans le source reste
+    // prioritaire sur ce sélecteur (c'est le moteur qui la lit).
+    if (codeEditor.value.trim()) {
+      // Chemin rapide d'édition : même code, nouvelle unité, cadrage conservé.
+      applyLiveEdit(codeEditor.value, { keepCamera: true, remember: false })
+        .then((obs) => { if (obs) showOutput(buildObservationText(obs, unit)); })
+        .catch(() => {});
+    } else if (session) {
       try { session.setUnit(unit); } catch (_) {}
     }
     updateSelectionHint();
@@ -1103,11 +1118,15 @@ async function main() {
   });
 
   // Hooks Three.js (scene-ui ne connaît pas Three.js)
+  //
+  // La scène est en MÈTRES, le code dans l'unité du modèle : convertir en mm
+  // « en dur » créait des pièces dix fois trop grosses et dix fois trop loin
+  // dès que le modèle était en centimètres. Une seule échelle, lue du code.
+  const inModelUnits = (v) => Math.round(v * unitsPerMeter(unitFromCode(codeEditor.value, unit)));
   sceneUI.setViewCenter(() => {
     const t = controls?.target;
     if (!t) return [0, 0, 0];
-    // La scène Three.js est en mètres ; Sculta travaille en millimètres.
-    return [Math.round(t.x * 1000), Math.round(t.y * 1000), Math.round(t.z * 1000)];
+    return [inModelUnits(t.x), inModelUnits(t.y), inModelUnits(t.z)];
   });
   sceneUI.setListParts(() => inspector.getParts().map((p) => p.name));
   sceneUI.setNodeSize((name) => {
@@ -1117,12 +1136,12 @@ async function main() {
     });
     if (box.isEmpty()) return { x: 100, y: 100, z: 100 };
     const s = box.getSize(new THREE.Vector3());
-    return { x: s.x * 1000, y: s.y * 1000, z: s.z * 1000 };
+    return { x: inModelUnits(s.x), y: inModelUnits(s.y), z: inModelUnits(s.z) };
   });
   sceneUI.setModelDim(() => {
     if (!currentMesh) return 600;
     const s = new THREE.Box3().setFromObject(currentMesh).getSize(new THREE.Vector3());
-    return Math.max(s.x, s.y, s.z) * 1000;
+    return inModelUnits(Math.max(s.x, s.y, s.z));
   });
 
   sceneUI.setFocusPart((name) => inspector.focusPart(name));
@@ -1153,6 +1172,7 @@ async function main() {
     },
     getCode: () => codeEditor.value,
     codeEditor,
+    getUnit: () => unit,
     // Le gizmo écrit dans l'éditeur : l'inspecteur se resynchronise à partir
     // du code, et l'historique mémorise l'état d'AVANT le glissement.
     onCodeChange: (code) => inspector.setSource(code, { keepHistory: true }),

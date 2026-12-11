@@ -1621,22 +1621,25 @@ body.gizmo-dragging .preview-canvas { cursor: grabbing !important; }
 
 /* --- Valeur pendant le glissement ---------------------------------------- */
 .gizmo-readout {
+  /* Positionnée en JS au-dessus du pivot (see gizmo.js) : c'est là que le
+     regard se trouve pendant le geste, et rien ne peut la recouvrir. */
   position: absolute;
   left: 50%;
   top: 14px;
   transform: translateX(-50%);
+  white-space: nowrap;
   padding: 5px 11px;
   border: 1px solid var(--border);
   border-radius: 7px;
-  background: rgba(11, 13, 20, 0.92);
+  background: #0b0d14;
   color: var(--text);
   font-family: var(--mono);
   font-size: 12px;
   font-weight: 600;
   letter-spacing: 0.02em;
   pointer-events: none;
-  z-index: 9;
-  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.5);
+  z-index: 40;
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.6);
 }
 .gizmo-readout[hidden] { display: none; }
 .gizmo-readout--x { border-color: #f0605d; color: #ffb1af; }

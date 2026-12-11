@@ -24,7 +24,7 @@ import {
   appendOps, roundTransform, opText, compactOps,
 } from './transform.js';
 import { findPartAssignments } from './inspector.js';
-import { scultaToThree, threeToSculta, AXIS_THREE, AXIS_COLOR } from './axes.js';
+import { threeToSculta, unitFromCode, unitsPerMeter, AXIS_SCULTA, AXIS_THREE, AXIS_COLOR } from './axes.js';
 import { axisParam, planeHit, signedAngle, scaleRatio, snapValue } from './gizmo-math.js';
 
 const AXES = ['x', 'y', 'z'];
@@ -41,6 +41,7 @@ export function createGizmo(ctx) {
     getCamera, getControls, getMesh,
     getSelectedPart,
     getCode, codeEditor,
+    getUnit,            // () => unité choisie dans la barre d'outils
     onCodeChange, rememberBefore, onApply, onPreview, onLiveRefresh,
     onOutline,          // ('hide'|'show') — liseré de sélection
     status,
@@ -51,6 +52,17 @@ export function createGizmo(ctx) {
   if (!canvas || !wrap) return { sync() {}, setMode() {}, getMode: () => 'move', frame() {} };
 
   const controls = getControls();
+
+  /**
+   * Unité dans laquelle le CODE est écrit — la seule qui compte quand on
+   * écrit `move(x,y,z)`. `units("…")` en tête du source est prioritaire (c'est
+   * ce que le moteur lit), sinon c'est l'unité choisie dans la barre d'outils.
+   * Lire la mauvaise ici, c'est le bug « l'objet saute au relâchement » : le
+   * gizmo écrivait des millimètres dans un modèle en centimètres.
+   */
+  function currentUnit() {
+    return unitFromCode(getCode(), (typeof getUnit === 'function' && getUnit()) || 'm');
+  }
 
   // -------------------------------------------------------------------------
   // Overlay DOM
@@ -397,9 +409,11 @@ export function createGizmo(ctx) {
     const start = roundTransform(transform);
     const ray = rayFromEvent(e);
 
-    // Point de référence du geste, en coordonnées Sculta (mm) : on travaille
-    // dans ce repère pour écrire le code, et on convertit pour la 3D.
-    const pivotSculta = threeToSculta(m.center);
+    // Point de référence du geste, dans l'unité DU MODÈLE : c'est cette valeur
+    // qui sera écrite dans le code (`move`, `scale`, `rot`). La convertir dans
+    // la mauvaise unité multipliait le geste par 10 (ou 100).
+    const unit = currentUnit();
+    const pivotSculta = threeToSculta(m.center, unit);
     const axisDirThree = axisEnds(m, transform)[axis].dirWorld;
     const axisDir = [axisDirThree.x, axisDirThree.y, axisDirThree.z];
     const normal = axisDir.slice();          // normale du plan de rotation
@@ -416,6 +430,7 @@ export function createGizmo(ctx) {
 
     dragging = {
       axis, mode, start, baseCode, partName: sel.name,
+      unit,
       pivotThree: m.center.clone(),
       pivotSculta,
       axisDir, normal,
@@ -458,18 +473,21 @@ export function createGizmo(ctx) {
         if (!startHit) { d.freeStart = hit; return; }
         // Conversion de la différence monde → mm Sculta.
         const dv = [hit[0] - startHit[0], hit[1] - startHit[1], hit[2] - startHit[2]];
-        delta = threeToSculta(new THREE.Vector3(dv[0], dv[1], dv[2]));
+        delta = threeToSculta(new THREE.Vector3(dv[0], dv[1], dv[2]), d.unit);
       } else {
         const t = axisParam({ pivot: [d.pivotThree.x, d.pivotThree.y, d.pivotThree.z], axisDir: d.axisDir, rayOrigin: ray.origin, rayDir: ray.dir });
         if (t === null) return;
-        // `t` est en MÈTRES (repère Three). On le convertit en mm Sculta : le
-        // signe et l'axe changent au passage, seul le module est conservé.
-        const along = t - d.reference;
-        const unit = threeToSculta(axisDirToThree(AXES.indexOf(d.axis)));
-        delta = [unit[0] * along, unit[1] * along, unit[2] * along];
-        // Arrondi au dixième de millimètre.
-        delta = delta.map((v) => Math.round(v * 10) / 10);
-        if (e.altKey) delta = delta.map((v) => Math.round(v / 10) * 10);
+        // `t` est en MÈTRES (repère Three). On le traduit dans l'unité du
+        // modèle : le signe et l'axe changent au passage, seul le module est
+        // converti (cm → ×100, mm → ×1000).
+        const along = (t - d.reference) * unitsPerMeter(d.unit);
+        const dir = AXIS_SCULTA[d.axis];
+        delta = [dir[0] * along, dir[1] * along, dir[2] * along];
+        // Pas de quantification : un demi-degré de souris doit rester fluide.
+        // Alt = pas franc (1 mm / 1 cm selon l'unité).
+        const step = d.unit === 'mm' ? 1 : 0.1;
+        delta = delta.map((v) => Math.round(v * 1000) / 1000);
+        if (e.altKey) delta = delta.map((v) => Math.round(v / step) * step);
       }
       const target = d.start.position.map((v, i) => v + delta[i]);
       d.preview = { ...d.start, position: target };
@@ -539,12 +557,25 @@ export function createGizmo(ctx) {
     const i = AXES.indexOf(dragging.axis);
     const a = dragging.axis.toUpperCase();
     let text;
-    if (dragging.mode === 'move') text = `${a} · ${round1(dragging.preview.position[i])} mm`;
+    // Valeur ABSOLUE lue dans l'unité du modèle, plus le déplacement du geste :
+    // on voit à la fois où l'objet est et de combien on vient de le bouger.
+    if (dragging.mode === 'move') {
+      const unit = dragging.unit;
+      const moved = round1(dragging.preview.position[i] - dragging.start.position[i]);
+      text = `${a} · ${round1(dragging.preview.position[i])} ${unit}  (${moved >= 0 ? '+' : ''}${moved})`;
+    }
     else if (dragging.mode === 'rotate') text = `${a} · ${round1(dragging.preview.rotation[i])}°`;
     else text = `${a} · ×${Number(dragging.preview.scale[i]).toFixed(2)}`;
     readout.textContent = text;
     readout.className = `gizmo-readout gizmo-readout--${dragging.axis}`;
     readout.hidden = false;
+    // Affiché AU-DESSUS DU PIVOT, pas en haut de la vue : la barre d'outils
+    // (Orbit / Créer) le recouvrait, et on ne voyait donc pas les chiffres.
+    const pin = overlay.querySelector('.gizmo-pin');
+    if (pin) {
+      readout.style.left = `${pin.offsetLeft}px`;
+      readout.style.top = `${pin.offsetTop - 34}px`;
+    }
   }
 
   function round1(v) {
@@ -576,7 +607,13 @@ export function createGizmo(ctx) {
       const ratio = t.scale[i] ? target.scale[i] / t.scale[i] : 1;
       const s = [1, 1, 1];
       s[i] = Math.round(ratio * 1000) / 1000;
-      ops = scaleOps(s, d.pivotSculta, t.position);
+      // Le dernier `move` doit ramener l'objet EXACTEMENT sur son centre
+      // courant, exprimé dans l'unité du modèle : c'est la seule valeur que
+      // `move(-c) | scale | move(?)` remet en place sans glissement. Utiliser
+      // la position « déclarée » du code à la place déplaçait l'objet dès que
+      // la géométrie réelle et cette position différaient (objet déjà tourné,
+      // primitive non centrée) — le fameux « il resize puis il se déplace ».
+      ops = scaleOps(s, d.pivotSculta, d.pivotSculta);
     }
 
     const code = compactOps(appendOps(d.baseCode, d.partName, ops), d.partName);
