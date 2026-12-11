@@ -77,7 +77,9 @@
 
         <section class="panel panel-right">
           <div class="preview-wrap" id="preview-wrap">
-            <canvas id="preview-canvas" class="preview-canvas"></canvas>
+            <canvas id="preview-canvas" class="preview-canvas" tabindex="0"
+                      role="application"
+                      aria-label="Aperçu 3D — cliquez un objet pour le modifier, ou appuyez sur Entrée pour ouvrir la liste des pièces"></canvas>
             <div class="preview-overlay" id="preview-overlay">
               <div class="preview-empty">
                 <span class="preview-empty-icon">⬡</span>
@@ -88,10 +90,35 @@
               <button id="btn-orbit" class="btn btn-sm btn-toggle" title="Rotation automatique">🔄 Orbit</button>
               <button id="btn-wireframe" class="btn btn-sm btn-toggle" title="Fil de fer">🕸 Fil de fer</button>
               <button id="btn-fit" class="btn btn-sm" title="Ajuster à l'écran">⤢ Ajuster</button>
+              <button id="btn-parts" class="btn btn-sm btn-toggle" title="Lister les pièces du modèle">▤ Pièces</button>
             </div>
+            <div id="parts-menu" class="parts-menu" hidden></div>
             <div id="preview-loading" class="preview-loading">
               <div class="spinner"></div>
               <span>Génération du modèle…</span>
+            </div>
+            <div id="pick-hint" class="pick-hint">Cliquez un objet pour le modifier</div>
+          </div>
+
+          <div id="inspector" class="inspector" hidden>
+            <div class="inspector-head">
+              <div class="inspector-title">
+                <span id="inspector-icon" class="inspector-icon">◈</span>
+                <div>
+                  <h3 id="inspector-name">—</h3>
+                  <span id="inspector-sub" class="inspector-sub">Cliquez un objet dans la vue 3D</span>
+                </div>
+              </div>
+              <button id="inspector-close" class="btn btn-sm btn-ghost" type="button" aria-label="Fermer l'inspecteur">✕</button>
+            </div>
+            <div id="inspector-body" class="inspector-body"></div>
+            <div class="inspector-foot">
+              <span id="inspector-live" class="inspector-live"><i></i> Temps réel</span>
+              <span class="inspector-foot-right">
+                <span id="inspector-parts" class="inspector-parts"></span>
+                <button id="inspector-undo" class="btn btn-sm btn-ghost" type="button" disabled
+                        title="Annuler la dernière modification">↶ Annuler</button>
+              </span>
             </div>
           </div>
 

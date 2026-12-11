@@ -10,6 +10,7 @@ import { loadSculta } from 'sculta-3d';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
+import { createInspector } from './inspector-ui.js';
 
 // URL explicite du binaire WASM embarqué dans le bundle Vite (public/sculta.wasm).
 // On ne dépend pas de la résolution interne de sculta-3d, qui peut échouer selon
@@ -39,6 +40,7 @@ const unitSelect   = $('unit-select');
 const codeEditor   = $('code-editor');
 const exampleGrid  = $('example-grid');
 const outputJson   = $('output-json');
+const outputSummary= $('output-summary');
 const specText     = $('spec-text');
 const specDialect  = $('spec-dialect');
 
@@ -71,6 +73,7 @@ let wireframeOn   = false;
 let orbitOn       = false;
 let isLoading     = false;
 let unit          = 'cm';   // Unité courante (m, cm, mm, um, in, ft)
+let inspector      = null;  // Inspecteur « clic pour éditer » (créé après initThree)
 const ORIGINAL_TITLES = new Map();   // infobulles d'origine, restaurées quand une action se réactive
 
 // ---------------------------------------------------------------------------
@@ -148,6 +151,7 @@ function hideOverlays() {
 
 function showEmptyOverlay() {
   if (previewOverlay) previewOverlay.style.display = 'flex';
+  inspector?.hideHint();
   if (previewLoading) previewLoading.classList.remove('visible');
 }
 
@@ -290,6 +294,11 @@ async function runCode() {
 
     // 3) Aperçu Three.js + sortie
     await loadGlbBytes(glb);
+    // `setSource` réinitialise l'historique d'annulation de l'inspecteur. Or
+    // « Exécuter » ne change pas le code : il relance simplement la même
+    // source (par exemple après un export). On conserve donc l'historique si
+    // le code est identique à celui déjà inspecté.
+    if (inspector) inspector.setSource(code, { keepHistory: inspector.getSource() === code });
     showOutput(buildObservationText(obs, unit));
     if (statusRev) statusRev.textContent = `Révision: ${obs.rev ?? '—'}`;
     if (statusElapsed) statusElapsed.textContent = `Temps: ${formatNumber(obs.elapsed_ms ?? 0)} ms`;
@@ -308,6 +317,47 @@ async function runCode() {
   }
 }
 
+/**
+ * Réévaluation « temps réel » déclenchée par l'inspecteur.
+ *
+ * Contrairement à runCode(), on n'affiche ni spinner bloquant ni sortie JSON
+ * complète : on veut la preview en moins de ~100 ms, sans voler le focus ni
+ * recadrer la caméra. En cas d'erreur, on revient au dernier état valide et on
+ * laisse le panneau signaler le problème — sans casser la session de travail.
+ */
+async function applyLiveEdit(code, opts = {}) {
+  if (!engine) throw new Error('Moteur indisponible');
+
+  // ⚡ Chemin rapide : une SEULE session. On évalue dans une session neuve et,
+  // si ça réussit, elle DEVIENT la session de travail. L'ancienne validation
+  // en double session doublait le temps (≈ 2 × 130 ms) pour rien : le code est
+  // déjà validé par l'évaluation stricte, et en cas d'échec on restaure.
+  const previous = session;
+  const next = engine.createSession();
+  let obs, glb;
+  try {
+    obs = next.eval(code, { dialect: 'pipe', strict: true, unit });
+    glb = next.exportSceneBytes('glb');
+  } catch (err) {
+    next.free();
+    throw err; // la session précédente reste intacte
+  }
+
+  session = next;
+  if (previous) previous.free();
+
+  await loadGlbBytes(glb, { keepCamera: opts.keepCamera !== false });
+
+  if (obs) {
+    const count = obs.parts ? Object.keys(obs.parts).length : 0;
+    if (statusRev) statusRev.textContent = `Révision: ${obs.rev ?? '—'}`;
+    if (statusElapsed) statusElapsed.textContent = `Temps: ${formatNumber(obs.elapsed_ms ?? 0)} ms`;
+    if (outputSummary) outputSummary.textContent = `${count} pièce(s) · ${formatNumber(obs.elapsed_ms ?? 0)} ms`;
+  }
+  setStatus('ready', 'Modifié en temps réel');
+  return obs;
+}
+
 async function loadPreviewFromSession() {
   if (!session) return;
   try {
@@ -319,7 +369,7 @@ async function loadPreviewFromSession() {
   }
 }
 
-function loadGlbBytes(bytes) {
+function loadGlbBytes(bytes, opts = {}) {
   return new Promise((resolve) => {
     const blob = new Blob([bytes], { type: 'model/gltf-binary' });
     const url = URL.createObjectURL(blob);
@@ -372,18 +422,33 @@ function loadGlbBytes(bytes) {
           child.material = material;
           child.castShadow = true;
           child.receiveShadow = true;
-          child.geometry.computeVertexNormals?.();
+          // Les normales viennent du GLB ; les recalculer à chaque édition
+          // temps réel coûtait cher pour un gain visuel nul (et cassait le
+          // lissage sur les pièces déjà correctes).
+          if (!opts.keepCamera) child.geometry.computeVertexNormals?.();
         });
 
         scene.add(currentMesh);
         hideOverlays();
         updateActionStates();
-        fitCameraToMesh();
+        // En édition temps réel on conserve le cadrage : bouger un curseur ne
+        // doit pas faire sauter la caméra à chaque frappe.
+        if (opts.keepCamera && camera && controls) {
+          const prevFar = camera.far;
+          camera.far = Math.max(prevFar, 1e3);
+          camera.updateProjectionMatrix();
+        } else {
+          fitCameraToMesh();
+        }
 
         // Compter les mailles pour le debug
         let meshCount = 0;
         currentMesh.traverse((child) => { if (child.isMesh) meshCount++; });
         if (statusMessage) statusMessage.textContent = `Modèle chargé: ${meshCount} maille(s)`;
+        if (inspector) {
+          inspector.afterRender({ keepCamera: !!opts.keepCamera });
+          inspector.mount();
+        }
         resolve();
       },
       (xhr) => {},
@@ -822,6 +887,11 @@ function bindEvents() {
   });
   btnFit.addEventListener('click', fitCameraToMesh);
   window.addEventListener('resize', onWindowResize);
+  // Le canvas change de taille quand l'inspecteur s'ouvre/se ferme : sans ça
+  // la caméra garde l'ancien ratio et le modèle apparaît étiré ou rogné.
+  if (typeof ResizeObserver !== 'undefined') {
+    new ResizeObserver(() => onWindowResize()).observe(previewWrap);
+  }
 
   btnSpec.addEventListener('click', openSpecModal);
   $('btn-close-spec').addEventListener('click', () => modalSpec.close());
@@ -844,11 +914,22 @@ function bindEvents() {
 
 async function main() {
   initThree();
+  inspector = createInspector({
+    getScene: () => scene,
+    getCamera: () => camera,
+    getRenderer: () => renderer,
+    getControls: () => controls,
+    getMesh: () => currentMesh,
+    codeEditor,
+    onApply: (code, opts) => applyLiveEdit(code, opts),
+  });
   renderExamples();
   bindEvents();
   captureOriginalTitles();
   updateActionStates();
   await initEngine();
+  // Le code d'exemple éventuellement pré-rempli doit être inspectable
+  inspector?.setSource(codeEditor.value);
 }
 
 main().catch((err) => {
