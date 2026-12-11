@@ -14,6 +14,8 @@ import { createInspector } from './inspector-ui.js';
 import { createSceneUI } from './scene-ui.js';
 import { createResizers } from './resizers.js';
 import { createGizmo } from './gizmo.js';
+import { createLightRig } from './light.js';
+import { createLightPanel } from './light-ui.js';
 import { readTransform, rotationMatrix } from './transform.js';
 import { findPartAssignments } from './inspector.js';
 import { metersPerUnit, unitsPerMeter, unitFromCode } from './axes.js';
@@ -83,6 +85,8 @@ let inspector      = null;  // Inspecteur « clic pour éditer » (créé après
 let sceneUI        = null;  // Création / suppression / modificateurs
 let resizers       = null;  // Séparateurs redimensionnables
 let gizmo          = null;  // Poignées de transformation dans la vue 3D
+let lightRig       = null;  // Éclairage réglable de la scène
+let lightPanel     = null;  // Popover des réglages d'éclairage
 // Historique d'annulation unifié : chaque entrée est un code complet.
 // Il couvre les réglages de l'inspecteur ET les changements de structure
 // (création, suppression, ajout/retrait de modificateur).
@@ -622,6 +626,9 @@ function loadGlbBytes(bytes, opts = {}) {
         }
         gizmo?.sync();
         sceneUI?.syncCreateBtn();
+        // Les matériaux viennent d'être recréés : sans ce rappel, un modèle
+        // réexécuté perdrait les réglages de reflet en cours.
+        lightRig?.apply();
         resolve();
       },
       (xhr) => {},
@@ -685,17 +692,9 @@ function initThree() {
   renderer.toneMapping = THREE.NeutralToneMapping;
   renderer.toneMappingExposure = 1.0;
 
-  // Éclairage neutre : ambiance + une clé et un contre-jour, sans sur-exposition
-  scene.add(new THREE.AmbientLight(0xffffff, 0.55));
-  scene.add(new THREE.HemisphereLight(0xdfe6ff, 0x30343f, 0.75));
-
-  const keyLight = new THREE.DirectionalLight(0xffffff, 1.25);
-  keyLight.position.set(2, 3, 2);
-  scene.add(keyLight);
-
-  const fillLight = new THREE.DirectionalLight(0xc8d4ff, 0.35);
-  fillLight.position.set(-2, 1, -1.5);
-  scene.add(fillLight);
+  // Éclairage : géré par un module dédié (réglable par l'utilisateur).
+  // L'éclairage d'origine reste la valeur de départ de ses réglages.
+  if (lightRig) lightRig.attach(scene);
 
   // Groupe d'aides (sol + grille + repère) recréé à chaque nouveau modèle
   helpersGroup = new THREE.Group();
@@ -1082,6 +1081,12 @@ function bindEvents() {
     }
   });
   btnFit.addEventListener('click', fitCameraToMesh);
+
+  // Éclairage : le bouton bascule la popover, l'état visuel du bouton suit.
+  const btnLight = $('btn-light');
+  btnLight?.addEventListener('click', () => lightPanel.toggle());
+  // Si l'utilisateur ferme au clic extérieur, le bouton doit se désactiver.
+  $('light-panel')?.addEventListener('pointerdown', (e) => e.stopPropagation());
   window.addEventListener('resize', () => { onWindowResize(); resizers?.syncForViewport(); });
   // Le canvas change de taille quand l'inspecteur s'ouvre/se ferme : sans ça
   // la caméra garde l'ancien ratio et le modèle apparaît étiré ou rogné.
@@ -1109,6 +1114,21 @@ function bindEvents() {
 // ---------------------------------------------------------------------------
 
 async function main() {
+  // L'éclairage est créé AVANT la scène : initThree() lui demande de
+  // s'y brancher. Ses réglages sont mémorisés et appliqués dès le départ.
+  lightRig = createLightRig({
+    getRenderer: () => renderer,
+    getCamera: () => camera,
+    // Tous les matériaux du modèle current : c'est là que se joue le reflet.
+    forEachMaterial: (fn) => {
+      currentMesh?.traverse((o) => {
+        if (!o.isMesh || !o.material) return;
+        if (Array.isArray(o.material)) o.material.forEach(fn);
+        else fn(o.material);
+      });
+    },
+    status: (kind, text) => setStatus(kind === 'error' ? 'error' : 'ready', text),
+  });
   initThree();
   inspector = createInspector({
     getScene: () => scene,
@@ -1208,9 +1228,12 @@ async function main() {
   sceneUI.setBeforeMutate((previousCode) => rememberState(previousCode));
   inspector.setSceneUI(sceneUI);
   renderExamples();
+  // Panneau d'éclairage : construit avant les écouteurs, qui le manipulent.
+  lightPanel = createLightPanel($('light-panel'), lightRig);
   bindEvents();
   captureOriginalTitles();
   updateActionStates();
+
   resizers = createResizers({ onResize: () => onWindowResize() });
   resizers.bind();
   resizers.syncForViewport();
