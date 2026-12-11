@@ -83,11 +83,19 @@ const codeHistory  = [];
 let historyBurst   = false;
 let historyTimer   = null;
 
-/** Mémorise l'état courant avant une modification (regroupé par rafale). */
+/** Mémorise l'état courant (code + cadrage) avant une modification. */
 function rememberState(code) {
   if (typeof code !== 'string') return;
   if (!historyBurst) {
-    codeHistory.push(code);
+    // On garde aussi la caméra : annuler une création ne doit pas laisser la
+    // vue zoomée sur un objet qui vient de disparaître.
+    const view = (camera && controls) ? {
+      position: camera.position.clone(),
+      target: controls.target.clone(),
+      near: camera.near,
+      far: camera.far,
+    } : null;
+    codeHistory.push({ code, view });
     if (codeHistory.length > 80) codeHistory.shift();
     historyBurst = true;
   }
@@ -98,14 +106,25 @@ function rememberState(code) {
 /** Restaure le dernier état mémorisé. Renvoie false si l'historique est vide. */
 async function restorePreviousState() {
   if (!codeHistory.length) return false;
-  const previous = codeHistory.pop();
+  const entry = codeHistory.pop();
+  const previous = entry.code;
   historyBurst = false;
   clearTimeout(historyTimer);
   codeEditor.value = previous;
   inspector?.setSource(previous, { keepHistory: true });
   setStatus('loading', 'Annulation…');
   try {
-    await applyLiveEdit(previous, { keepCamera: true });
+    await applyLiveEdit(previous, { keepCamera: true, remember: false });
+    // On remet la caméra exactement là où elle était avant la modification.
+    if (entry.view && camera && controls) {
+      camera.position.copy(entry.view.position);
+      controls.target.copy(entry.view.target);
+      camera.near = entry.view.near;
+      camera.far = entry.view.far;
+      camera.updateProjectionMatrix();
+      controls.update();
+      renderer?.render(scene, camera);
+    }
     setStatus('ready', 'Annulé');
   } catch (err) {
     setStatus('error', `Annulation impossible : ${err.message}`);
