@@ -71,6 +71,7 @@ let wireframeOn   = false;
 let orbitOn       = false;
 let isLoading     = false;
 let unit          = 'cm';   // Unité courante (m, cm, mm, um, in, ft)
+const ORIGINAL_TITLES = new Map();   // infobulles d'origine, restaurées quand une action se réactive
 
 // ---------------------------------------------------------------------------
 // Exemples de code Sculta-Pipe (démarrage rapide)
@@ -156,9 +157,28 @@ function showOutput(obj) {
   outputJson.scrollTop = 0;
 }
 
+// Les erreurs du moteur peuvent être très longues (ex. « unknown function »
+// liste ensuite des dizaines de primitives). On garde la cause, on tronque la
+// liste, et on garde le texte intégral dans le presse-papiers / la console.
+function condenseError(message) {
+  const text = String(message ?? '').replace(/\s+/g, ' ').trim();
+  const marker = '; accepted: ';
+  const cut = text.indexOf(marker);
+  if (cut !== -1) {
+    const cause = text.slice(0, cut);
+    const list = text.slice(cut + marker.length);
+    const first = list.split(',').slice(0, 4).map((x) => x.trim()).join(', ');
+    const total = list.split(',').length;
+    return `${cause}\nFonctions acceptées (${total}), par exemple : ${first}…`;
+  }
+  if (text.length > 420) return `${text.slice(0, 400)}…`;
+  return text;
+}
+
 function showError(message) {
-  setStatus('error', message);
-  if (outputJson) outputJson.textContent = `// Erreur: ${message}`;
+  const pretty = condenseError(message);
+  setStatus('error', pretty.split('\n')[0].slice(0, 120));
+  if (outputJson) outputJson.textContent = `// Erreur\n${pretty}`;
   console.error(message);
 }
 
@@ -357,6 +377,7 @@ function loadGlbBytes(bytes) {
 
         scene.add(currentMesh);
         hideOverlays();
+        updateActionStates();
         fitCameraToMesh();
 
         // Compter les mailles pour le debug
@@ -387,6 +408,7 @@ function clearPreviewMesh() {
     });
     currentMesh = null;
   }
+  updateActionStates();
   // L'overlay « aucun modèle » est géré explicitement par hideOverlays() /
   // showEmptyOverlay() pour ne jamais rester coincé au-dessus du canvas.
 }
@@ -585,7 +607,7 @@ function onWindowResize() {
 // ---------------------------------------------------------------------------
 
 async function exportFormat(format) {
-  if (!session) {
+  if (!session || !currentMesh) {
     showError('Aucune scène à exporter : exécutez d\'abord du code.');
     return;
   }
@@ -621,8 +643,8 @@ async function exportFormat(format) {
 async function undo() {
   setBusy(true);
   try {
-    if (!session) {
-      showError('Aucune session à annuler.');
+    if (!session || !currentMesh) {
+      showError('Rien à annuler : la scène est vide.');
       return;
     }
     const res = session.tx('undo');
@@ -731,6 +753,29 @@ async function loadSpecTopics() {
 // Liaison des événements
 // ---------------------------------------------------------------------------
 
+// Active/désactive les actions qui exigent une scène existante.
+function captureOriginalTitles() {
+  for (const btn of [btnExportGlb, btnExportStl, btnExportStep, btnExportPng, btnUndo, btnFit, btnOrbit, btnWireframe]) {
+    if (btn && btn.title && !ORIGINAL_TITLES.has(btn)) ORIGINAL_TITLES.set(btn, btn.title);
+  }
+}
+
+function updateActionStates() {
+  const hasScene = !!currentMesh;
+  for (const btn of [btnExportGlb, btnExportStl, btnExportStep, btnExportPng, btnUndo, btnFit]) {
+    if (!btn) continue;
+    btn.disabled = !hasScene;
+    btn.setAttribute('aria-disabled', String(!hasScene));
+  }
+  if (btnOrbit) btnOrbit.disabled = !hasScene;
+  if (btnWireframe) btnWireframe.disabled = !hasScene;
+  const hint = 'Exécutez du code pour activer cette action';
+  for (const btn of [btnExportGlb, btnExportStl, btnExportStep, btnExportPng, btnUndo, btnFit, btnOrbit, btnWireframe]) {
+    if (!btn) continue;
+    btn.title = hasScene ? (ORIGINAL_TITLES.get(btn) || btn.title) : hint;
+  }
+}
+
 function bindEvents() {
   btnRun.addEventListener('click', runCode);
   codeEditor.addEventListener('keydown', (e) => {
@@ -801,6 +846,8 @@ async function main() {
   initThree();
   renderExamples();
   bindEvents();
+  captureOriginalTitles();
+  updateActionStates();
   await initEngine();
 }
 

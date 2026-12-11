@@ -24,11 +24,11 @@
           </button>
         </div>
 
-        <div class="toolbar-group">
-          <button id="btn-export-glb" class="btn btn-export" title="Exporter .glb">.GLB</button>
-          <button id="btn-export-stl" class="btn btn-export" title="Exporter .stl">.STL</button>
-          <button id="btn-export-step" class="btn btn-export" title="Exporter .step">.STEP</button>
-          <button id="btn-export-png" class="btn btn-export" title="Exporter aperçu .png">.PNG</button>
+        <div class="toolbar-group" role="group" aria-label="Exporter">
+          <button id="btn-export-glb" class="btn btn-export" title="Exporter la scène en .glb">GLB</button>
+          <button id="btn-export-stl" class="btn btn-export" title="Exporter la scène en .stl">STL</button>
+          <button id="btn-export-step" class="btn btn-export" title="Exporter la scène en .step">STEP</button>
+          <button id="btn-export-png" class="btn btn-export" title="Exporter un aperçu .png">PNG</button>
         </div>
 
         <div class="toolbar-group">
@@ -46,7 +46,7 @@
           </select>
         </div>
 
-        <div class="toolbar-status" id="toolbar-status">
+        <div class="toolbar-status" id="toolbar-status" role="status" aria-live="polite">
           <span class="status-dot status-dot--idle"></span>
           <span>Chargement du moteur…</span>
         </div>
@@ -68,7 +68,8 @@
               <button id="btn-clear-editor" class="btn btn-sm btn-secondary" title="Vider">Vider</button>
             </div>
             <div class="code-wrap">
-              <textarea id="code-editor" spellcheck="false" wrap="off" placeholder="// Écrivez votre code Sculta-Pipe ici&#10;// Exemple : cube = box(30, 30, 30, z0=0) | bevel(vertical, 2)"></textarea>
+              <textarea id="code-editor" spellcheck="false" wrap="off"
+                aria-label="Éditeur de code Sculta-Pipe" placeholder="// Écrivez votre code Sculta-Pipe ici&#10;// Exemple : cube = box(30, 30, 30, z0=0) | bevel(vertical, 2)"></textarea>
             </div>
             <div id="editor-hint" class="editor-hint">Astuce : <kbd>Ctrl</kbd>+<kbd>Entrée</kbd> pour exécuter.</div>
           </div>
@@ -97,9 +98,10 @@
           <div class="panel-section panel-section--compact">
             <div class="panel-section-header">
               <h3>Observation (sortie)</h3>
+              <span class="panel-hint" id="output-summary"></span>
             </div>
             <div class="output-wrap">
-              <pre id="output-json" class="output-json">{} // Le résultat JSON apparaît ici</pre>
+              <pre id="output-json" class="output-json" aria-live="polite">{} // Le résultat JSON apparaît ici</pre>
             </div>
           </div>
         </section>
@@ -121,7 +123,7 @@
         <div class="modal-panel">
           <div class="modal-header">
             <h3>Référence Sculta-Pipe</h3>
-            <button class="modal-close" id="btn-close-spec">×</button>
+            <button class="modal-close" id="btn-close-spec" aria-label="Fermer la référence">×</button>
           </div>
           <div class="modal-content">
             <div class="spec-controls">
@@ -149,7 +151,7 @@
         <div class="modal-panel">
           <div class="modal-header">
             <h3>Spécificité par domaine</h3>
-            <button class="modal-close" id="btn-close-topic">×</button>
+            <button class="modal-close" id="btn-close-topic" aria-label="Fermer les thèmes">×</button>
           </div>
           <div class="modal-content">
             <p class="topic-hint">Choisissez un domaine pour obtenir la spécification ciblée :</p>
