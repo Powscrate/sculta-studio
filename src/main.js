@@ -14,7 +14,7 @@ import { createInspector } from './inspector-ui.js';
 import { createSceneUI } from './scene-ui.js';
 import { createResizers } from './resizers.js';
 import { createGizmo } from './gizmo.js';
-import { readTransform } from './transform.js';
+import { readTransform, rotationMatrix } from './transform.js';
 import { findPartAssignments } from './inspector.js';
 import { metersPerUnit, unitsPerMeter, unitFromCode } from './axes.js';
 
@@ -152,10 +152,23 @@ function previewTransform(code, info) {
     scale: target.scale.map((v, i) => (start.scale[i] ? v / start.scale[i] : 1)),
   };
 
-  const R = new THREE.Matrix4().identity()
-    .multiply(new THREE.Matrix4().makeRotationX(THREE.MathUtils.degToRad(d.rotation[0])))
-    .multiply(new THREE.Matrix4().makeRotationY(THREE.MathUtils.degToRad(-d.rotation[1])))
-    .multiply(new THREE.Matrix4().makeRotationZ(THREE.MathUtils.degToRad(d.rotation[2])));
+  // Rotation : le code tourne dans le repère Sculta (Z vers le haut), l'aperçu
+  // dans celui de Three (Y vers le haut). La bonne matrice n'est PAS
+  // « Rx, −Ry, Rz » : c'est la conjugaison de la rotation Sculta par le
+  // changement de repère, R_three = P · R_sculta · P⁻¹. L'ancienne version
+  // tournait juste autour de X par coïncidence, et échangeait Y et Z : on
+  // glissait un quart de tour, l'aperçu montrait l'autre.
+  const r9 = rotationMatrix(d.rotation);   // 9 valeurs, rangée par rangée
+  const rCode = new THREE.Matrix4().set(
+    r9[0], r9[1], r9[2], 0,
+    r9[3], r9[4], r9[5], 0,
+    r9[6], r9[7], r9[8], 0,
+    0, 0, 0, 1,
+  );
+  const R = new THREE.Matrix4()
+    .makeRotationX(-Math.PI / 2)     // P : Sculta (Z haut) → Three (Y haut)
+    .multiply(rCode)
+    .multiply(new THREE.Matrix4().makeRotationX(Math.PI / 2));  // P⁻¹
   const S = new THREE.Matrix4().makeScale(d.scale[0], d.scale[2], d.scale[1]);
   const toPivot = new THREE.Matrix4().makeTranslation(-pivotThree.x, -pivotThree.y, -pivotThree.z);
   const backPivot = new THREE.Matrix4().makeTranslation(pivotThree.x, pivotThree.y, pivotThree.z);
