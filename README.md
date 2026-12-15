@@ -1,0 +1,197 @@
+# Sculta Studio
+
+**Studio de modélisation 3D par le code, dans le navigateur.**
+
+Sculta Studio est une application web autonome qui réunit, dans une seule page :
+
+- un **moteur de modélisation 3D Sculta** compilé en WebAssembly (`sculta-3d`) —
+  noyau polyédrique pure-Rust, chargé **localement** depuis le bundle (aucun CDN, aucun serveur) ;
+- un **éditeur de code Sculta-Pipe** avec exécution instantanée (`Ctrl+Entrée`) ;
+- une **aperçu 3D temps réel** propulsée par Three.js (orbite, filaire, cadrage automatique) ;
+- un **inspecteur** qui permet de modifier n'importe quel objet **au clic, sans réécrire de code** ;
+- des **poignées de transformation « à la Blender »** (déplacer, tourner, redimensionner) directement dans la vue 3D ;
+- des **exports** vers `.glb` (web / moteurs de jeu), `.stl` (impression 3D), `.step` (CAO) et `.png` (aperçu).
+
+Le dépôt embarque un modèle d'exemple complet : **`renault4l-taxi.sculta`**,
+une Renault 4L taxi modélisée entièrement en Sculta-Pipe (coque extrudée,
+calandre, losange, phares ronds, galerie de toit, pare-chocs chromés — en millimètres).
+
+---
+
+## Démarrage
+
+```bash
+npm install
+npm run dev        # http://localhost:5173
+```
+
+| Commande          | Rôle                                             |
+| ----------------- | ------------------------------------------------ |
+| `npm run dev`     | Serveur de développement Vite (port 5173, HMR)   |
+| `npm run build`   | Build de production dans `dist/`                 |
+| `npm run preview` | Sert le build de production (port 4173)          |
+
+Prérequis : Node.js ≥ 18. Le binaire `sculta.wasm` est servi depuis `public/`,
+il n'y a **ni Rust ni toolchain à installer** côté utilisateur.
+
+> **Note proxy / tunnel** : `vite.config.js` active `allowedHosts: true` sur le
+> serveur de dev et le preview, pour que l'aperçu fonctionne derrière un tunnel
+> ou un hébergement intermédiaire. Sans cela, Vite répond
+> « Blocked request. This host is not allowed. » et la page reste noire.
+
+---
+
+## Utilisation
+
+### Éditeur et exécution
+
+1. Choisissez l'**unité** du modèle dans la barre d'outils (mm / cm / m / in — cm par défaut).
+2. Cliquez un **exemple** dans le panneau de gauche pour insérer du code prêt à exécuter.
+3. Écrivez ou modifiez le code Sculta-Pipe (`piece = box(...) | bevel(...) | mat(...)`).
+4. **`Ctrl+Entrée`** (ou bouton ▶ Exécuter) évalue le script : le moteur vérifie
+   l'étanchéité et la manifoldness de chaque pièce, puis met à jour la vue 3D.
+5. **📖 Spéc** affiche la référence complète du langage (primitives, opérateurs, unités).
+6. **↩ Annuler** (`Ctrl+Z`) restaure le code **et** le cadrage caméra ; **🗑 Reset** réinitialise la session.
+
+### Inspecteur — éditer sans coder
+
+Cliquez une pièce dans la vue 3D : l'inspecteur liste ses paramètres
+(primitive, transformations, matériau) sous forme de curseurs et de champs.
+Chaque réglage « possède » la portion exacte de code qu'il contrôle :
+la modification est un **remplacement chirurgical et réversible** du texte,
+jamais une réécriture aveugle. La preview se met à jour en temps réel
+(en conservant le cadrage pendant le glissement d'un curseur).
+
+### Édition de scène
+
+Depuis le panneau de droite : **créer** un objet (primitive + position +
+rotation + couleur), le **dupliquer**, le **renommer**, le **supprimer**,
+**ajouter** une opération (chanfrein, lissage, répétition…) ou **retirer**
+une opération existante. Toutes ces actions réécrivent le code source,
+qui reste la seule source de vérité.
+
+### Poignées 3D (gizmo)
+
+Le gizmo permet de déplacer, tourner et redimensionner la pièce sélectionnée
+à la souris, avec les principes suivants :
+
+- **repère unique** : toutes les conversions code (mm, Z-haut) ↔ Three.js
+  (mètres, Y-haut) passent par `src/axes.js` ;
+- **vraie 3D** : déplacer = intersection rayon/droite d'axe, tourner et
+  redimensionner = intersection rayon/plan — aucune conversion « pixels » approximative ;
+- **valeurs absolues** : le glissement écrit la position / l'angle / l'échelle
+  exacts dans le code, donc **aucun saut** au relâchement.
+
+### Éclairage
+
+L'éclairage est réglable (panneau dédié) : direction de la source, netteté
+des reflets, ambiance. Particularité technique : les pièces Sculta sont
+exportées avec `metalness = 1` — un métal pur n'a **aucune** réflexion
+diffuse, donc seuls la direction et la netteté des reflets comptent.
+Le réglage en tient compte pour rendre visibles les modèles sombres,
+les assemblages vus de dessus ou les parois à contre-jour.
+
+### Exports
+
+| Format | Usage |
+| ------ | ----- |
+| `.glb`  | Web, AR/VR, moteurs de jeu (glTF binaire, hiérarchie conservée) |
+| `.stl`  | Impression 3D |
+| `.step` | CAO / FAO |
+| `.png`  | Aperçu image de la vue courante |
+
+---
+
+## Conventions d'unités et de repères (important)
+
+Trois systèmes cohabitent, et les confondre fait « partir les objets très loin » :
+
+| Espace           | Unités                                                | Repère            |
+| ---------------- | ----------------------------------------------------- | ----------------- |
+| Code Sculta-Pipe | unité choisie dans la barre d'outils (mm / cm / m / in) | **Z vers le haut** |
+| Scène Three.js   | mètres                                                | **Y vers le haut** |
+| GLB exporté      | mètres (imposé par la spec glTF)                      | Y-haut            |
+
+Le pont unique est `src/axes.js` (`metersPerUnit`, `unitsPerMeter`,
+`unitFromCode`). Un modèle **sans** `units("mm")` est interprété dans l'unité
+sélectionnée dans la barre d'outils — écrire `move(634.6)` n'a pas du tout le
+même effet en cm et en mm.
+
+---
+
+## Architecture du code
+
+```
+sculta-studio/
+├── index.html               # Structure de l'interface (barre d'outils, panneaux, vues)
+├── public/
+│   ├── sculta.wasm          # Moteur Sculta compilé (chargé localement, zéro CDN)
+│   └── favicon.svg, icons.svg
+├── src/
+│   ├── main.js              # App UI ↔ moteur : édition, éval, exports, statut, exemples
+│   ├── style.css            # Thème complet de l'application
+│   ├── axes.js              # Pont d'unités et de repères (code ↔ Three.js ↔ glTF)
+│   ├── transform.js         # Lecture/écriture de move/rot/scale dans une chaîne de pièces
+│   ├── inspector.js         # Analyse lexicale du code : paramètres modifiables par pièce
+│   ├── inspector-ui.js      # Inspecteur : curseurs et champs liés au texte du code
+│   ├── scene-edit.js        # Mutations PURES du code : créer/dupliquer/supprimer/renommer/ops
+│   ├── scene-ui.js          # DOM et enchaînement des gestes d'édition de scène
+│   ├── sculta-schema.js     # Schéma déclaratif du langage (params, bornes, défauts, codegen)
+│   ├── gizmo.js             # Poignées de transformation (repère unique, vraie 3D)
+│   ├── gizmo-math.js        # Maths du gizmo : rayon/droite, rayon/plan, angles, rapports
+│   ├── light.js             # Réglage de l'éclairage (Three.js)
+│   ├── light-ui.js          # Panneau de contrôle de l'éclairage
+│   └── resizers.js          # Panneaux redimensionnables
+├── renault4l-taxi.sculta    # Modèle d'exemple complet (Renault 4L taxi, en mm)
+└── vite.config.js           # Dev/preview 0.0.0.0, allowedHosts, chunkSizeWarningLimit
+```
+
+### Principes de conception
+
+1. **Le code est la seule source de vérité.** L'inspecteur et le gizmo ne
+   « détournent » jamais le moteur : ils réécrivent le code, puis relancent
+   l'évaluation. Le texte reste toujours lisible et partageable.
+2. **Mutations pures.** `scene-edit.js` ne contient que des fonctions
+   `(code, …) -> nouveauCode`, sans effet de bord : l'appelant relance l'éval.
+3. **Remplacement chirurgical.** Chaque paramètre d'inspecteur mémorise
+   l'offset exact du texte qu'il contrôle — modification réversible au pixel.
+4. **Ordre d'évaluation du moteur.** `move(t)` accumule, `rot(r)` tourne tout
+   ce qui précède autour de l'origine monde, `scale(s)` met à l'échelle depuis
+   l'origine. (`move(1000,0,0) | rot(0,0,90)` place le centre en `(0,1000,0)`.)
+   L'UI respecte cet ordre pour lire ET écrire les transformations.
+5. **Zéro dépendance réseau à l'exécution.** Le WASM est embarqué dans le
+   bundle Vite et servi avec le bon Content-Type.
+
+---
+
+## Modèle d'exemple : Renault 4L taxi
+
+`renault4l-taxi.sculta` démontre les capacités « vraie pièce » du moteur :
+
+- profil longitudinal et coupe transversale de la coque définis point par
+  point, assemblés par `extrude2d` ;
+- calandre, losange, phares ronds, galerie de toit, pare-chocs chromés à
+  butoirs ;
+- dimensions réelles (3 660 × 1 520 × 1 550 mm), repère Z-haut, +X = avant.
+
+Ouvrez-le, exécutez, puis modifiez un paramètre à l'inspecteur pour voir
+la mécanique d'édition en action.
+
+---
+
+## Développement
+
+- **Stack** : Vite 8, Three.js 0.187, `sculta-3d` 0.4.6 (WASM).
+- Le bundle dépasse volontairement 500 kB minifiés (three.js + chargeur GLTF) :
+  `chunkSizeWarningLimit: 900` dans `vite.config.js` évite le faux avertissement.
+- Les commentaires de source documentent les pièges rencontrés (conversions
+  d'unités, ordre `move`/`rot`/`scale`, metallic pur sans réflexion diffuse,
+  hosts autorisés derrière proxy) — lisez-les avant de toucher à `axes.js`,
+  `gizmo.js` ou `light.js`.
+
+## État du projet
+
+Projet personnel en développement actif (voir l'historique git : inspecteur,
+gizmo, éclairage réglable, éditeur de scène complet). Pas encore de release
+publique ; l'API de `sculta-3d` évolue avec le moteur amont
+([wrong-nebula/sculta](https://github.com/wrong-nebula/sculta)).
