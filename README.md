@@ -102,8 +102,14 @@ qui reste la seule source de vérité.
 - **Gizmo de vue** (haut-gauche de la vue 3D) : cliquez une pastille d'axe pour
   passer en vue Face (+X), Côté (+Y), Dessus (+Z) — recliquez pour l'opposé.
   Le bouton **Ortho** bascule entre projection perspective et orthographique.
+- **Bascule 3D ⇄ 2D** : les boutons **3D / 2D** de la barre de l'aperçu (ou
+  `Maj + 4`) passent de la 3D temps réel à la **planche 2D multi-vues** (6 vues
+  dessinées par le moteur logiciel, clic sur une tuile = vue unique), même
+  quand WebGL est disponible ; le choix est mémorisé d'une session à l'autre.
+  Sans WebGL, la 3D est désactivée et le mode 2D s'impose.
 - **Clavier** : `1`/`3`/`7` = Face / Côté / Dessus (avec `Maj` ou `Ctrl` =
-  opposés), `5` = Ortho/Persp, `.` = cadrer la sélection, `Home` = cadrer tout.
+  opposés), `5` = Ortho/Persp (en 2D : vues multiples ⇄ vue unique), `.` =
+  cadrer la sélection, `Home` = cadrer tout.
 - **Souris** : clic gauche = orbite, clic droit = panoramique, molette = zoom.
 
 ### Outliner, historique, autosave

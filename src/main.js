@@ -107,6 +107,10 @@ let isLoading     = false;
 let mvMode        = 'grid';  // Mode 2D : grille multi-vues ('grid') ou vue unique ('single')
 let mvSingleView  = null;    // Dernière vue alignée demandée (face, top…) ou null (iso)
 let mvgSeq        = 0;       // Jeton : invalide les rendus progressifs en cours
+const VIEW2D_KEY  = 'sculta.view2d.v1';
+// Bascule manuelle 3D ⇄ 2D (boutons 3D/2D, Maj+4), mémorisée entre sessions.
+// Le mode 2D est AUSSI imposé quand WebGL manque (`!renderer`) : voir is2D().
+let view2D        = (() => { try { return localStorage.getItem(VIEW2D_KEY) === '1'; } catch (_) { return false; } })();
 let unit          = 'cm';   // Unité courante (m, cm, mm, um, in, ft)
 let inspector      = null;  // Inspecteur « clic pour éditer » (créé après initThree)
 let sceneUI        = null;  // Création / suppression / modificateurs
@@ -1022,18 +1026,93 @@ function initThree() {
   controls.maxPolarAngle = Math.PI;
 
   if (!renderer) showWebGLFallback();
+  else if (view2D) applyViewMode();   // préférence 2D mémorisée (bouton 2D / Maj+4)
+  else syncViewModeButtons();
   animate();
+}
+
+// ---------------------------------------------------------------------------
+// Bascule 3D ⇄ 2D de l'aperçu (boutons 3D/2D, Maj+4, préférence mémorisée)
+// ---------------------------------------------------------------------------
+
+/** L'aperçu 2D est-il actif ? (WebGL absent OU bascule manuelle 3D→2D.) */
+function is2D() {
+  return !renderer || view2D;
+}
+
+/** Met à jour les boutons segmentés 3D/2D de la barre de l'aperçu. */
+function syncViewModeButtons() {
+  const b3 = document.getElementById('btn-view-3d');
+  const b2 = document.getElementById('btn-view-2d');
+  const two = is2D();
+  if (b3) {
+    b3.classList.toggle('active', !two);
+    b3.setAttribute('aria-pressed', String(!two));
+    b3.disabled = !renderer;
+    b3.title = renderer ? 'Vue 3D interactive' : 'WebGL indisponible : 3D temps réel impossible';
+  }
+  if (b2) {
+    b2.classList.toggle('active', two);
+    b2.setAttribute('aria-pressed', String(two));
+    b2.title = renderer
+      ? 'Planche 2D multi-vues, dessinée par le moteur (Maj + 4)'
+      : 'WebGL indisponible : planche 2D multi-vues (forcée)';
+  }
+}
+
+/**
+ * Bascule l'aperçu entre la 3D temps réel (Three.js) et la planche 2D
+ * multi-vues (moteur logiciel). Sans WebGL, seul le 2D est possible.
+ */
+function setView2D(on, opts = {}) {
+  const next = !!on;
+  if (!next && !renderer) return;          // pas de 3D sans WebGL
+  if (next === view2D && !opts.force) { syncViewModeButtons(); return; }
+  view2D = next;
+  // Sans WebGL la 2D est subie : on ne la mémorise pas comme préférence.
+  if (renderer) { try { localStorage.setItem(VIEW2D_KEY, view2D ? '1' : '0'); } catch (_) {} }
+  applyViewMode();
+  if (view2D) {
+    lightPanel?.close();
+    if (currentMesh) renderFallbackPreview();
+    setStatus('ready', 'Vue 2D multi-vues');
+  } else {
+    mvgSeq++;
+    hideMultiView();
+    onWindowResize();
+    setStatus('ready', 'Vue 3D interactive');
+  }
+}
+
+/** Applique l'état 2D/3D courant au DOM et aux contrôles (idempotent). */
+function applyViewMode() {
+  const two = is2D();
+  previewWrap?.classList.toggle('mode-2d', two);
+  syncViewModeButtons();
+  if (controls) controls.enabled = !two;
+  if (!two) return;
+  ensureFallbackUI();
+  const bar = document.getElementById('mv-bar');
+  if (bar) bar.hidden = !currentMesh;
+  layoutMultiView();
+}
+
+function toggleView2D() {
+  if (!renderer) { setStatus('ready', 'WebGL indisponible : le mode 2D reste actif'); return; }
+  setView2D(!view2D);
 }
 
 /**
  * Mode dégradé « sans WebGL » : la 3D temps réel (Three.js) est impossible,
  * mais TOUT le reste fonctionne — moteur WASM, exécution du code, outliner,
  * inspecteur, export GLB/STL/STEP/OBJ/3MF/SVG/PNG, fichiers, historique. On
- * affiche une vue statique rendue par le moteur logiciel + une explication.
+ * affiche la planche 2D multi-vues rendue par le moteur logiciel + une explication.
  */
 function showWebGLFallback() {
   if (!previewWrap) return;
+  view2D = true;                          // forcé : pas de 3D sans WebGL
   previewWrap.classList.add('mode-2d');   // masque gizmo, libellé de vue, etc.
+  syncViewModeButtons();
   ensureFallbackUI();
   if (!document.getElementById('webgl-notice')) {
     const notice = document.createElement('div');
@@ -1291,9 +1370,9 @@ let mvTimer = 0;
 
 /** Programme un rendu 2D (debounce : le temps réel n'en lance pas un par frappe). */
 function scheduleFallbackRender(delay = 80) {
-  if (renderer) return;
+  if (!is2D()) return;
   clearTimeout(mvTimer);
-  mvTimer = setTimeout(() => { mvTimer = 0; if (!renderer) renderFallbackPreview(); }, delay);
+  mvTimer = setTimeout(() => { mvTimer = 0; if (is2D()) renderFallbackPreview(); }, delay);
 }
 
 /**
@@ -1304,7 +1383,7 @@ function scheduleFallbackRender(delay = 80) {
  * Un jeton `mvgSeq` invalide un rendu progressif si un nouvel appel arrive.
  */
 function renderFallbackPreview() {
-  if (renderer || !session || !currentMesh) return;
+  if (!is2D() || !session || !currentMesh) return;
   if (!ensureFallbackUI()) return;
   clearTimeout(mvTimer); mvTimer = 0;
   const token = ++mvgSeq;
@@ -1416,11 +1495,11 @@ function animate() {
   lastFrameTime = now;
   viewNav?.tick(dt);            // anim de vue en cours, bulles d'orientation, libellé
   if (controls) controls.update();
-  if (orbitOn && currentMesh) {
+  if (orbitOn && currentMesh && !is2D()) {
     currentMesh.rotation.y += 0.006;
   }
-  if (renderer && scene && camera) renderer.render(scene, camera);
-  gizmo?.frame();
+  if (renderer && !view2D && scene && camera) renderer.render(scene, camera);
+  if (!is2D()) gizmo?.frame();
 }
 
 function fitCameraToMesh() {
@@ -1473,7 +1552,7 @@ function onWindowResize() {
     orthoCam.updateProjectionMatrix();
   }
   viewNav?.resize(width / height);
-  if (!renderer) { layoutMultiView(); return; }
+  if (is2D()) { layoutMultiView(); return; }
   renderer.setSize(width, height, false);
   renderer.render(scene, camera);
 }
@@ -2104,8 +2183,8 @@ const HELP_GROUPS = [
   ['Vues', [
     ['1 / 3 / 7 · pavé num.', 'Face / Côté / Dessus'],
     ['Maj ou Ctrl + 1/3/7', 'Vue opposée'],
-    ['5', 'Perspective ⇄ Orthographique'],
-    ['5 sans WebGL (mode 2D)', 'Vues multiples ⇄ vue unique'],
+    ['Maj + 4  (ou boutons 3D / 2D)', 'Basculer 3D temps réel ⇄ planche 2D multi-vues'],
+    ['5', 'Perspective ⇄ Orthographique (3D) · Vues multiples ⇄ vue unique (2D)'],
     ['Mode 2D : clic sur une tuile', 'Agrandir cette vue'],
     ['Clic sur les bulles X Y Z', 'Vue alignée'],
     ['· (point) ou ,', 'Cadrer la sélection'],
@@ -2199,6 +2278,7 @@ function bindShortcuts() {
     if (e.key === '?') { e.preventDefault(); openHelpModal(); return; }
     if (e.key === 'F2') { e.preventDefault(); startRenameSelected(); return; }
     if (e.key.toLowerCase() === 'd' && e.shiftKey) { e.preventDefault(); sceneUI?.duplicateSelected(); return; }
+    if ((e.code === 'Digit4' || e.code === 'Numpad4') && e.shiftKey) { e.preventDefault(); toggleView2D(); return; }
     if (e.key === 'Tab') {
       // Tab bascule le mode de transformation comme dans Blender ? Non :
       // Tab garde son rôle d'accessibilité ; on ne l'intercepte pas.
@@ -2283,7 +2363,10 @@ function bindEvents() {
     setStatus('ready', `Unité du modèle : ${unit}`);
   });
 
-  // --- Vue
+  // --- Vue : bascule 3D ⇄ 2D
+  $('btn-view-3d')?.addEventListener('click', () => setView2D(false));
+  $('btn-view-2d')?.addEventListener('click', () => setView2D(true));
+
   btnOrbit.addEventListener('click', () => {
     orbitOn = !orbitOn;
     btnOrbit.classList.toggle('active', orbitOn);
@@ -2492,12 +2575,13 @@ async function main() {
     onFrameSelected: () => frameSelection(),
     onFrameAll: () => fitCameraToMesh(),
     // Mode sans WebGL : la vue statique suit les touches 1/3/7 et la bascule 5.
-    // Mode 2D (sans WebGL) : 1/3/7 = une vue en grand, 5 = grille ⇄ vue unique.
+    // En 2D (WebGL absent ou bascule manuelle) : 1/3/7 = une vue en grand,
+    // 5 = grille ⇄ vue unique ; en 3D, 5 garde Persp ⇄ Ortho.
     onKey5: () => {
-      if (renderer) viewNav?.toggleProjection(); else toggleMultiViewMode();
+      if (is2D()) toggleMultiViewMode(); else viewNav?.toggleProjection();
     },
     onViewChange: (name) => {
-      if (renderer) return;
+      if (!is2D()) return;
       if (MV_VUES[name]) { mvMode = 'single'; mvSingleView = name; syncMultiViewBar(); }
       renderFallbackPreview();
     },

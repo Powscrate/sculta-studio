@@ -662,6 +662,14 @@ body.resizing-col * { pointer-events: none; }
 .preview-wrap.mode-2d .pick-hint,
 .preview-wrap.mode-2d .vn-proj,
 .preview-wrap.mode-2d .view-label { display: none !important; }
+/* Le canvas 3D reste dans le flux (il donne sa taille à .preview-wrap) mais
+   devient invisible : ni rendu, ni orbite, ni sélection au clic. */
+.preview-wrap.mode-2d .preview-canvas { visibility: hidden; }
+/* En 2D, les commandes propres à la 3D n'ont pas d'objet. */
+.preview-wrap.mode-2d #btn-orbit,
+.preview-wrap.mode-2d #btn-wireframe,
+.preview-wrap.mode-2d #btn-fit,
+.preview-wrap.mode-2d #btn-light { display: none; }
 /* En mode 2D, le cadran des bulles reste actif (cliquer X/Y/Z ouvre la vue
    unique correspondante) : on le réduit en bloc (scale) pour laisser respirer
    la grille ; les bulles suivent, leurs positions px étant relatives au cadran. */
@@ -769,6 +777,11 @@ body.resizing-col * { pointer-events: none; }
 }
 /* Les boutons ne doivent jamais être rognés par le bord de la vue. */
 .preview-controls .btn { flex: none; white-space: nowrap; }
+/* Bascule 3D ⇄ 2D (segmentée, collée) */
+.view-mode { display: inline-flex; flex: none; }
+.view-mode .btn { padding: 0 9px; }
+.view-mode .btn:first-child { border-radius: 8px 0 0 8px; border-right-width: 0; }
+.view-mode .btn:last-child { border-radius: 0 8px 8px 0; }
 
 /* --- Panneau d'éclairage -------------------------------------------------- */
 .light-panel {
