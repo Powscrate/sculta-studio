@@ -95,7 +95,9 @@ let scene         = null;   // Three.js Scene
 let camera        = null;   // caméra ACTIVE (perspective ou orthographique)
 let perspCam      = null;   // caméra perspective (45°)
 let orthoCam      = null;   // caméra orthographique (vues alignées)
-let renderer      = null;   // Three.js WebGLRenderer
+let renderer      = null;   // Three.js WebGLRenderer (null si WebGL indisponible)
+let webglOk       = true;   // faux si le navigateur refuse de créer un contexte WebGL
+let webglFailure  = null;   // l'erreur exacte, pour le message affiché
 let controls      = null;   // OrbitControls
 let currentMesh   = null;   // Objet affiché (groupe de toutes les pièces de la scène)
 let helpersGroup  = null;   // Sol / grille / repère (recalés sur le modèle)
@@ -504,6 +506,8 @@ function showEmptyOverlay() {
   if (previewOverlay) previewOverlay.style.display = 'flex';
   inspector?.hideHint();
   if (previewLoading) previewLoading.classList.remove('visible');
+  const fb = document.getElementById('preview-fallback');
+  if (fb) fb.hidden = true;
 }
 
 function showOutput(obj) {
@@ -876,6 +880,8 @@ function loadGlbBytes(bytes, opts = {}) {
         // Les matériaux viennent d'être recréés : sans ce rappel, un modèle
         // réexécuté perdrait les réglages de reflet en cours.
         lightRig?.apply();
+        // Sans WebGL : vue statique dessinée par le moteur logiciel WASM.
+        renderFallbackPreview();
         resolve();
       },
       (xhr) => {},
@@ -923,6 +929,21 @@ function clearPreviewMesh() {
 //     relatif au modèle (Taille adaptée, double face, damier discret).
 // ---------------------------------------------------------------------------
 
+/**
+ * Obtient un contexte WebGL 2 pour `canvas`, avec repli sans antialiasing.
+ * Renvoie null si le navigateur refuse (WebGL désactivé / GPU bloqué).
+ */
+function acquireWebGLContext(canvas) {
+  if (!canvas) return null;
+  for (const attrs of [{ antialias: true, alpha: false, powerPreference: 'default' }, { antialias: false, alpha: false }]) {
+    try {
+      const ctx = canvas.getContext('webgl2', attrs);
+      if (ctx) return ctx;
+    } catch (_) { /* on essaye l'option suivante */ }
+  }
+  return null;
+}
+
 function initThree() {
   const wrap = previewWrap;
   const width = Math.max(wrap.clientWidth, 1);
@@ -940,14 +961,38 @@ function initThree() {
   orthoCam.position.copy(perspCam.position);
   camera = perspCam;
 
-  renderer = new THREE.WebGLRenderer({ canvas: previewCanvas, antialias: true, alpha: false });
-  renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
-  renderer.setSize(width, height, false);
-  renderer.outputColorSpace = THREE.SRGBColorSpace;
-  // NeutralToneMapping conserve les couleurs PBR du GLB (l'ACES délavait les
-  // tissus clairs et rendait les bases sombres complètement noires).
-  renderer.toneMapping = THREE.NeutralToneMapping;
-  renderer.toneMappingExposure = 1.0;
+  // La création du contexte WebGL peut échouer : accélération matérielle
+  // désactivée, pilote GPU bloqué, iframe restreinte, quota de contextes
+  // atteint… Un échec ici NE DOIT PAS tuer l'application : sans ce garde-fou,
+  // main() rejetait AVANT bindEvents() et plus aucun bouton ne répondait.
+  //
+  // On SONDE d'abord le contexte nous-mêmes : Three.js journalise une erreur
+  // bruyante (« Error creating WebGL context ») avant de lever, et on préfère
+  // un repli silencieux. Le contexte obtenu est passé au renderer (sinon
+  // `getContext` avec d'autres attributs renverrait le même objet).
+  const gl = acquireWebGLContext(previewCanvas);
+  if (gl) {
+    try {
+      // Le contexte `gl` porte déjà ses attributs (antialias ou non).
+      renderer = new THREE.WebGLRenderer({ canvas: previewCanvas, context: gl });
+    } catch (err) {
+      renderer = null;
+      webglFailure = err;
+      console.warn('WebGL indisponible :', err?.message || err);
+    }
+  } else {
+    webglFailure = new Error('Le navigateur ne fournit aucun contexte WebGL 2');
+  }
+  if (!renderer) webglOk = false;
+  if (renderer) {
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    renderer.setSize(width, height, false);
+    renderer.outputColorSpace = THREE.SRGBColorSpace;
+    // NeutralToneMapping conserve les couleurs PBR du GLB (l'ACES délavait les
+    // tissus clairs et rendait les bases sombres complètement noires).
+    renderer.toneMapping = THREE.NeutralToneMapping;
+    renderer.toneMappingExposure = 1.0;
+  }
 
   // Éclairage : géré par un module dédié (réglable par l'utilisateur).
   // L'éclairage d'origine reste la valeur de départ de ses réglages.
@@ -957,7 +1002,9 @@ function initThree() {
   helpersGroup = new THREE.Group();
   scene.add(helpersGroup);
 
-  controls = new OrbitControls(camera, renderer.domElement);
+  // OrbitControls n'a besoin que d'un élément DOM (pas d'un contexte GL) :
+  // en repli sans WebGL, la caméra reste donc pilotable normalement.
+  controls = new OrbitControls(camera, renderer?.domElement || previewCanvas);
   controls.enableDamping = true;
   controls.dampingFactor = 0.05;
   controls.rotateSpeed = 0.8;
@@ -971,7 +1018,68 @@ function initThree() {
   controls.minPolarAngle = 0;
   controls.maxPolarAngle = Math.PI;
 
+  if (!renderer) showWebGLFallback();
   animate();
+}
+
+/**
+ * Mode dégradé « sans WebGL » : la 3D temps réel (Three.js) est impossible,
+ * mais TOUT le reste fonctionne — moteur WASM, exécution du code, outliner,
+ * inspecteur, export GLB/STL/STEP/OBJ/3MF/SVG/PNG, fichiers, historique. On
+ * affiche une vue statique rendue par le moteur logiciel + une explication.
+ */
+function showWebGLFallback() {
+  if (!previewWrap) return;
+  let img = document.getElementById('preview-fallback');
+  if (!img) {
+    img = document.createElement('img');
+    img.id = 'preview-fallback';
+    img.className = 'preview-fallback';
+    img.alt = 'Aperçu statique du modèle (WebGL indisponible)';
+    img.hidden = true;
+    previewWrap.appendChild(img);
+  }
+  if (!document.getElementById('webgl-notice')) {
+    const notice = document.createElement('div');
+    notice.id = 'webgl-notice';
+    notice.className = 'webgl-notice';
+    notice.setAttribute('role', 'alert');
+    notice.innerHTML = `<div><b>WebGL indisponible — aperçu 3D temps réel désactivé.</b><br>
+      Le reste de Sculta Studio fonctionne normalement (code, outliner, réglages, exports) et la
+      vue ci-dessous est dessinée par le moteur logiciel.<br>
+      Pour retrouver la 3D interactive : activez l’accélération matérielle dans les réglages du
+      navigateur, mettez à jour le pilote graphique, ou ouvrez la page dans Chrome / Firefox / Edge récents.
+      <span class="webgl-detail">(${String(webglFailure?.message || 'contexte WebGL refusé').replace(/</g, '&lt;')})</span></div>
+      <span class="webgl-actions">
+        <button type="button" class="btn btn-sm" id="webgl-notice-retry" title="Recharger la page pour retenter WebGL">Réessayer</button>
+        <button type="button" class="btn btn-sm" id="webgl-notice-close" title="Masquer cet avertissement">Masquer</button>
+      </span>`;
+    previewWrap.appendChild(notice);
+    notice.querySelector('#webgl-notice-close')?.addEventListener('click', () => { notice.remove(); });
+    notice.querySelector('#webgl-notice-retry')?.addEventListener('click', () => location.reload());
+  }
+}
+
+/**
+ * Repeint l'aperçu statique (mode sans WebGL) depuis le moteur logiciel.
+ * `viewName` : face | back | right | left | top | bottom (absents → iso).
+ */
+function renderFallbackPreview(viewName, projection) {
+  if (renderer || !session) return;
+  const img = document.getElementById('preview-fallback');
+  if (!img) return;
+  const MAP = { face: 'front', back: 'back', right: 'right', left: 'left', top: 'top', bottom: 'bottom' };
+  const view = MAP[viewName] || 'iso';
+  try {
+    const bytes = session.exportViewPngBytes({ view, size: 1100, scene: true });
+    const url = URL.createObjectURL(new Blob([bytes], { type: 'image/png' }));
+    if (img.dataset.url) URL.revokeObjectURL(img.dataset.url);
+    img.dataset.url = url;
+    img.src = url;
+    img.hidden = false;
+  } catch (err) {
+    console.warn('Aperçu de repli indisponible :', err?.message || err);
+  }
 }
 
 function buildHelpers(box) {
@@ -1066,11 +1174,11 @@ function fitCameraToMesh() {
     camera.updateProjectionMatrix();
   }
   buildHelpers(box);
-  renderer.render(scene, camera);
+  renderer?.render(scene, camera);
 }
 
 function onWindowResize() {
-  if (!camera || !renderer) return;
+  if (!camera) return;
   const width = Math.max(previewWrap.clientWidth, 1);
   const height = Math.max(previewWrap.clientHeight, 1);
   // Les DEUX caméras partagent le même cadrage : le ratio doit suivre pour
@@ -1083,6 +1191,7 @@ function onWindowResize() {
     orthoCam.updateProjectionMatrix();
   }
   viewNav?.resize(width / height);
+  if (!renderer) return;
   renderer.setSize(width, height, false);
   renderer.render(scene, camera);
 }
@@ -1172,7 +1281,11 @@ async function exportFormat(format) {
     let filename;
     if (format === 'png-view') {
       out = renderViewPng(2048);
-      if (!out) throw new Error('Rendu de la vue indisponible');
+      if (!out) {
+        // Pas de WebGL : le moteur logiciel rend une vue isométrique de la scène.
+        out = session.exportViewPngBytes({ view: 'iso', size: 2048, scene: true });
+        setStatus('ready', 'WebGL indisponible — vue isométrique générée par le moteur');
+      }
       ext = 'png';
       filename = `${baseName()}-vue.png`;
     } else if (format === 'png' || format === 'png-quad') {
@@ -2018,7 +2131,19 @@ async function main() {
     },
     status: (kind, text) => setStatus(kind === 'error' ? 'error' : 'ready', text),
   });
-  initThree();
+  // initThree() est déjà blindée côté WebGL ; on encadre tout de même l'appel
+  // pour qu'une erreur inattendue de la scène 3D (extension, pilote exotique)
+  // ne laisse JAMAIS l'interface sans écouteurs — c'est ce qui donnait
+  // « aucun bouton ne marche ».
+  try {
+    initThree();
+  } catch (err) {
+    console.warn('Initialisation 3D impossible :', err?.message || err);
+    renderer = null;
+    webglOk = false;
+    webglFailure = webglFailure || err;
+    try { showWebGLFallback(); } catch (_) { /* l'interface reste utilisable */ }
+  }
   inspector = createInspector({
     getScene: () => scene,
     getCamera: () => camera,
@@ -2082,6 +2207,8 @@ async function main() {
     },
     onFrameSelected: () => frameSelection(),
     onFrameAll: () => fitCameraToMesh(),
+    // Mode sans WebGL : la vue statique suit les touches 1/3/7 et la bascule 5.
+    onViewChange: (name) => renderFallbackPreview(name, viewNav?.getProjection()),
     status: (kind, text) => setStatus(kind === 'error' ? 'error' : 'ready', text),
   });
 
@@ -2196,9 +2323,25 @@ async function main() {
   }
 }
 
+// Filet de sécurité global : une erreur non gérée (module, promesse) est
+// affichée dans la console + la sortie, sans jamais figer l'interface sur
+// « Traitement… ». Le statut repasse à « Prêt » et le bouton Exécuter est
+// réactivé, pour que l'utilisateur puisse toujours relancer son code.
+window.addEventListener('error', (e) => {
+  if (isLoading) setBusy(false);
+  if (statusMessage?.textContent === 'Traitement…') setStatus('error', String(e.message || 'Erreur inattendue').slice(0, 120));
+});
+window.addEventListener('unhandledrejection', (e) => {
+  if (isLoading) setBusy(false);
+  console.error('Promesse rejetée non gérée :', e.reason);
+});
+
 main().catch((err) => {
   console.error('Erreur d\'initialisation:', err);
   showError(`Erreur d'initialisation: ${err.message}`);
+  // Dernier recours : si main() a échoué avant bindEvents(), au moins le
+  // bouton Exécuter et le moteur restent branchés par le filet ci-dessus.
+  try { if (!isLoading) setBusy(false); } catch (_) {}
 });
 
 // Nettoyage à la fermeture + sauvegarde automatique du brouillon

@@ -53,10 +53,11 @@ function viewDir(name) {
 }
 
 export function createViewNav(ctx) {
-  const { wrap, controls, persp, ortho, getCamera, setCamera, onFrameSelected, onFrameAll, status } = ctx;
+  const { wrap, controls, persp, ortho, getCamera, setCamera, onFrameSelected, onFrameAll, status, onViewChange } = ctx;
 
   const state = {
     projection: 'persp',
+    viewName: null,       // dernière vue alignée demandée (face, top…)
     anim: null,
     bubbleEls: new Map(),
     projBtn: null,
@@ -179,6 +180,7 @@ export function createViewNav(ctx) {
     updateProjBtn();
     state.lastLabel = '';
     state.lastQuat = '';
+    onViewChange?.(state.viewName || 'free');
     status?.('ready', kind === 'ortho' ? 'Vue orthographique' : 'Vue perspective');
   }
 
@@ -204,6 +206,8 @@ export function createViewNav(ctx) {
     const q1 = tmp.quaternion.clone();
 
     state.anim = null;
+    state.viewName = name;
+    onViewChange?.(name);
     if (opts.instant) {
       cam.position.copy(p1);
       cam.quaternion.copy(q1);
