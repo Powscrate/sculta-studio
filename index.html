@@ -12,39 +12,57 @@
         <div class="toolbar-brand">
           <span class="brand-dot"></span>
           <strong>Sculta Studio</strong>
-          <span class="brand-sub">WASM • Sculta-Pipe • Three.js</span>
+          <span class="brand-sub" id="brand-file">WASM • Sculta-Pipe • Three.js</span>
         </div>
 
         <div class="toolbar-group">
           <button id="btn-run" class="btn btn-primary" title="Exécuter le code (Ctrl+Entrée)">
             <span>▶</span> Exécuter
           </button>
-          <button id="btn-spec" class="btn" title="Voir la référence du langage">
-            <span>📖</span> Spéc
-          </button>
+          <button id="btn-spec" class="btn" title="Voir la référence du langage"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 3.2c1.6-.7 3.4-.7 5.5.2 2.1-.9 3.9-.9 5.5-.2v9.4c-1.6-.7-3.4-.7-5.5.2-2.1-.9-3.9-.9-5.5-.2z"/><path d="M8 3.4v9.4"/></svg> Spéc</button>
         </div>
 
-        <div class="toolbar-group" role="group" aria-label="Exporter">
-          <button id="btn-export-glb" class="btn btn-export" title="Exporter la scène en .glb">GLB</button>
-          <button id="btn-export-stl" class="btn btn-export" title="Exporter la scène en .stl">STL</button>
-          <button id="btn-export-step" class="btn btn-export" title="Exporter la scène en .step">STEP</button>
-          <button id="btn-export-png" class="btn btn-export" title="Exporter un aperçu .png">PNG</button>
+        <div class="toolbar-group" role="group" aria-label="Fichier">
+          <button id="btn-open" class="btn" title="Ouvrir un fichier .sculta (ou déposez-le dans la fenêtre)"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M1.8 4.2a1 1 0 0 1 1-1h3.1l1.4 1.5h5.9a1 1 0 0 1 1 1v6.6a1 1 0 0 1-1 1H2.8a1 1 0 0 1-1-1z"/></svg> Ouvrir</button>
+          <button id="btn-save" class="btn" title="Enregistrer le code dans un fichier .sculta (Ctrl+S)"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 2.5h8.2l2.8 2.8v8.2h-11z"/><path d="M5 2.5v3.5h5V2.5"/><rect x="4.6" y="9" width="6.8" height="4.5"/></svg> Enregistrer</button>
+          <div class="menu-wrap">
+            <button id="btn-export" class="btn" title="Exporter la scène" aria-haspopup="menu" aria-expanded="false"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 2v8.2M4.8 7.2 8 10.4l3.2-3.2M2.5 13.5h11"/></svg> Exporter <span aria-hidden="true" style="font-size:10px">▾</span></button>
+            <div id="export-menu" class="dropdown" role="menu" hidden>
+              <button class="dropdown-item" role="menuitem" data-export="glb">GLB <small>scène complète · jeux / web</small></button>
+              <button class="dropdown-item" role="menuitem" data-export="stl">STL <small>impression 3D</small></button>
+              <button class="dropdown-item" role="menuitem" data-export="step">STEP <small>CAO</small></button>
+              <button class="dropdown-item" role="menuitem" data-export="obj">OBJ <small>échange maillage</small></button>
+              <button class="dropdown-item" role="menuitem" data-export="3mf">3MF <small>impression moderne</small></button>
+              <button class="dropdown-item" role="menuitem" data-export="png-view">PNG vue 3D <small>haute résolution, cadrage courant</small></button>
+              <button class="dropdown-item" role="menuitem" data-export="png-quad">PNG studio <small>4 vues moteur</small></button>
+              <button class="dropdown-item" role="menuitem" data-export="svg">Plan SVG <small>blueprint coté</small></button>
+              <div class="dropdown-sep"></div>
+              <button class="dropdown-item" role="menuitem" data-import="1">Importer un maillage… <small>GLB / OBJ / STL → load("…")</small></button>
+            </div>
+          </div>
+          <input id="file-open" type="file" accept=".sculta,.txt" hidden />
+          <input id="file-import" type="file" accept=".glb,.obj,.stl" hidden />
         </div>
 
         <div class="toolbar-group">
-          <button id="btn-undo" class="btn" title="Annuler (Ctrl+Z)">↩ Annuler</button>
-          <button id="btn-reset" class="btn btn-danger" title="Réinitialiser la session">🗑 Reset</button>
+          <button id="btn-undo" class="btn" title="Annuler (Ctrl+Z)" aria-label="Annuler">↩</button>
+          <button id="btn-redo" class="btn" title="Rétablir (Ctrl+Maj+Z)" aria-label="Rétablir">↪</button>
+          <button id="btn-reset" class="btn btn-danger" title="Réinitialiser la session"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 4h11M6 4V2.5h4V4M4 4l.7 9a1 1 0 0 0 1 .9h4.6a1 1 0 0 0 1-.9L12 4"/></svg> Reset</button>
         </div>
 
         <div class="toolbar-unit">
           <label for="unit-select">Unité&nbsp;</label>
           <select id="unit-select">
+            <option value="um">µm</option>
             <option value="mm">mm</option>
             <option value="cm" selected>cm</option>
             <option value="m">m</option>
             <option value="in">in</option>
+            <option value="ft">ft</option>
           </select>
         </div>
+
+        <button id="btn-help" class="btn btn-sm btn-ghost toolbar-help" title="Raccourcis clavier (?)" aria-label="Raccourcis clavier">?</button>
 
         <div class="toolbar-status" id="toolbar-status" role="status" aria-live="polite">
           <span class="status-dot status-dot--idle"></span>
@@ -64,14 +82,20 @@
 
           <div class="panel-section panel-section--grow">
             <div class="panel-section-header">
-              <h3>Éditeur Sculta-Pipe</h3>
-              <button id="btn-clear-editor" class="btn btn-sm btn-secondary" title="Vider">Vider</button>
+              <h3>Éditeur</h3>
+              <div class="editor-head-tools">
+                <select id="dialect-select" class="dialect-select" title="Langage du code" aria-label="Dialecte Sculta">
+                  <option value="pipe">Sculta-Pipe</option>
+                  <option value="compact">Sculta-DSL (compact)</option>
+                </select>
+                <button id="btn-clear-editor" class="btn btn-sm btn-secondary" title="Vider">Vider</button>
+              </div>
             </div>
             <div class="code-wrap">
               <textarea id="code-editor" spellcheck="false" wrap="off"
-                aria-label="Éditeur de code Sculta-Pipe" placeholder="// Écrivez votre code Sculta-Pipe ici&#10;// Exemple : cube = box(30, 30, 30, z0=0) | bevel(vertical, 2)"></textarea>
+                aria-label="Éditeur de code Sculta-Pipe" placeholder="# Écrivez votre code Sculta-Pipe ici&#10;# Exemple : cube = box(30, 30, 30, z0=0) | bevel(vertical, 2)"></textarea>
             </div>
-            <div id="editor-hint" class="editor-hint">Astuce : <kbd>Ctrl</kbd>+<kbd>Entrée</kbd> pour exécuter.</div>
+            <div id="editor-hint" class="editor-hint">Astuce : <kbd>Ctrl</kbd>+<kbd>Entrée</kbd> pour exécuter.</div>
           </div>
         </aside>
 
@@ -90,12 +114,12 @@
               </div>
             </div>
             <div class="preview-controls">
-              <button id="btn-orbit" class="btn btn-sm btn-toggle" title="Rotation automatique">🔄 Orbit</button>
-              <button id="btn-wireframe" class="btn btn-sm btn-toggle" title="Fil de fer">🕸 Fil de fer</button>
-              <button id="btn-fit" class="btn btn-sm" title="Ajuster à l'écran">⤢ Ajuster</button>
-              <button id="btn-parts" class="btn btn-sm btn-toggle" title="Lister les pièces du modèle">▤ Pièces</button>
-              <button id="btn-create" class="btn btn-sm btn-accent" title="Créer un nouvel objet">＋ Créer</button>
-              <button id="btn-light" class="btn btn-sm btn-toggle" title="Régler l'éclairage de la scène" aria-haspopup="dialog" aria-expanded="false">☀ Lumière</button>
+              <button id="btn-orbit" class="btn btn-sm btn-toggle" title="Rotation automatique"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13.2 8a5.2 5.2 0 1 1-1.6-3.7"/><path d="M13.5 2.2v3h-3"/></svg> Orbit</button>
+              <button id="btn-wireframe" class="btn btn-sm btn-toggle" title="Fil de fer"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 1.8 13.6 5v6L8 14.2 2.4 11V5z"/><path d="M2.4 5 8 8.2 13.6 5M8 8.2v6"/></svg> Fil de fer</button>
+              <button id="btn-fit" class="btn btn-sm" title="Ajuster à l'écran (Origine)"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 6V2.5H6M10 2.5h3.5V6M13.5 10v3.5H10M6 13.5H2.5V10"/><rect x="5.5" y="5.5" width="5" height="5" rx="1"/></svg> Ajuster</button>
+              <button id="btn-parts" class="btn btn-sm btn-toggle" title="Lister les pièces du modèle"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5.2 4h8.3M5.2 8h8.3M5.2 12h8.3"/><circle cx="2.6" cy="4" r=".9" fill="currentColor"/><circle cx="2.6" cy="8" r=".9" fill="currentColor"/><circle cx="2.6" cy="12" r=".9" fill="currentColor"/></svg> Pièces</button>
+              <button id="btn-create" class="btn btn-sm btn-accent" title="Créer un nouvel objet"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 3v10M3 8h10"/></svg> Créer</button>
+              <button id="btn-light" class="btn btn-sm btn-toggle" title="Régler l'éclairage de la scène" aria-haspopup="dialog" aria-expanded="false"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="8" cy="8" r="3"/><path d="M8 1.5v1.8M8 12.7v1.8M1.5 8h1.8M12.7 8h1.8M3.4 3.4l1.3 1.3M11.3 11.3l1.3 1.3M12.6 3.4l-1.3 1.3M4.7 11.3l-1.3 1.3"/></svg> Lumière</button>
             </div>
             <div id="light-panel" class="light-panel" hidden></div>
             <div id="parts-menu" class="parts-menu" hidden></div>
@@ -105,36 +129,46 @@
               <span>Génération du modèle…</span>
             </div>
             <div id="pick-hint" class="pick-hint">Cliquez un objet pour le modifier</div>
+            <div id="drop-veil" class="drop-veil" hidden><div>Déposez un fichier <b>.sculta</b> (code) ou <b>.glb / .obj / .stl</b> (maillage à importer)</div></div>
           </div>
         </section>
 
         <div class="gutter gutter--h" id="gutter-right" role="separator" aria-orientation="vertical"
-             aria-label="Redimensionner l'inspecteur" tabindex="0"></div>
+             aria-label="Redimensionner la colonne de droite" tabindex="0"></div>
 
-        <aside id="inspector" class="panel panel-inspector" hidden>
+        <aside id="right-col" class="panel panel-right-col">
+          <section class="panel-section outliner" id="outliner">
+            <div class="panel-section-header">
+              <h3>Scène <span id="outliner-count" class="outliner-count"></span></h3>
+              <input id="outliner-filter" class="outliner-filter" type="search" placeholder="Filtrer…" aria-label="Filtrer les pièces" />
+            </div>
+            <div id="outliner-list" class="outliner-list" role="listbox" aria-label="Pièces de la scène"></div>
+          </section>
+
+          <aside id="inspector" class="inspector-section" hidden>
             <div class="inspector-head">
               <div class="inspector-title">
                 <span id="inspector-icon" class="inspector-icon">◈</span>
                 <div>
-                  <h3 id="inspector-name" title="Double-cliquez pour renommer">—</h3>
+                  <h3 id="inspector-name" title="Double-cliquez pour renommer (F2)">—</h3>
                   <span id="inspector-sub" class="inspector-sub">Cliquez un objet dans la vue 3D</span>
                 </div>
               </div>
               <div class="inspector-actions">
-                <button id="inspector-dup" class="btn-icon" type="button" title="Dupliquer cet objet" aria-label="Dupliquer">
+                <button id="inspector-dup" class="btn-icon" type="button" title="Dupliquer cet objet (Maj+D)" aria-label="Dupliquer">
                   <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><rect x="5" y="5" width="8.5" height="8.5" rx="1.5"/><path d="M11 5V3.5A1.5 1.5 0 0 0 9.5 2h-6A1.5 1.5 0 0 0 2 3.5v6A1.5 1.5 0 0 0 3.5 11H5"/></svg>
                 </button>
-                <button id="inspector-del" class="btn-icon btn-icon--danger" type="button" title="Supprimer cet objet" aria-label="Supprimer">
+                <button id="inspector-del" class="btn-icon btn-icon--danger" type="button" title="Supprimer cet objet (Suppr)" aria-label="Supprimer">
                   <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M2.5 4h11M6 4V2.5h4V4M4 4l.7 9a1 1 0 0 0 1 .9h4.6a1 1 0 0 0 1-.9L12 4"/></svg>
                 </button>
-                <button id="inspector-close" class="btn-icon" type="button" title="Désélectionner" aria-label="Fermer">
+                <button id="inspector-close" class="btn-icon" type="button" title="Désélectionner (Échap)" aria-label="Fermer">
                   <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M4 4l8 8M12 4l-8 8"/></svg>
                 </button>
               </div>
             </div>
             <div id="inspector-body" class="inspector-body"></div>
             <button id="inspector-add" class="inspector-add" type="button">
-              <span class="plus">＋</span> Ajouter un réglage
+              <span class="plus" aria-hidden="true">+</span> Ajouter un réglage
             </button>
             <div id="inspector-foot" class="inspector-foot">
               <span id="inspector-live" class="inspector-live"><i></i> Temps réel</span>
@@ -144,16 +178,23 @@
                         title="Annuler la dernière modification">↶ Annuler</button>
               </span>
             </div>
+          </aside>
 
-          <div class="panel-section panel-section--compact output-panel">
-            <div class="panel-section-header">
-              <h3>Observation (sortie)</h3>
+          <section class="panel-section console-panel" id="console">
+            <div class="console-head">
+              <div class="console-tabs" role="tablist" aria-label="Panneau inférieur">
+                <button class="console-tab active" role="tab" data-tab="out" aria-selected="true" id="tab-out">Sortie</button>
+                <button class="console-tab" role="tab" data-tab="lint" aria-selected="false" id="tab-lint">Contrôle</button>
+              </div>
               <span class="panel-hint" id="output-summary"></span>
+              <button id="btn-run-lint" class="btn btn-sm btn-secondary" title="Analyser l'assemblage (intersections, jeux, contacts)">Analyser</button>
+              <button id="btn-copy-output" class="btn btn-sm btn-ghost" title="Copier la sortie">Copier</button>
             </div>
             <div class="output-wrap">
-              <pre id="output-json" class="output-json" aria-live="polite">{} // Le résultat JSON apparaît ici</pre>
+              <pre id="output-json" class="output-json" aria-live="polite">{} — le résultat de l’exécution apparaîtra ici.</pre>
+              <div id="lint-view" class="lint-view" hidden></div>
             </div>
-          </div>
+          </section>
         </aside>
       </main>
 
@@ -204,8 +245,24 @@
             <button class="modal-close" id="btn-close-topic" aria-label="Fermer les thèmes">×</button>
           </div>
           <div class="modal-content">
-            <p class="topic-hint">Choisissez un domaine pour obtenir la spécification ciblée :</p>
+            <p class="topic-hint">Choisissez un domaine pour obtenir la spécification ciblée :</p>
             <div class="topic-grid" id="topic-grid"></div>
+          </div>
+        </div>
+      </dialog>
+
+      <dialog id="modal-help" class="modal">
+        <div class="modal-backdrop" id="modal-help-backdrop"></div>
+        <div class="modal-panel modal-panel--help">
+          <div class="modal-header">
+            <h3>Raccourcis — contrôle total</h3>
+            <button class="modal-close" id="btn-close-help" aria-label="Fermer les raccourcis">×</button>
+          </div>
+          <div class="modal-content">
+            <div id="help-grid" class="help-grid"></div>
+          </div>
+          <div class="modal-footer">
+            <button class="btn btn-primary" id="btn-help-close">Fermer</button>
           </div>
         </div>
       </dialog>

@@ -10,7 +10,12 @@ Sculta Studio est une application web autonome qui réunit, dans une seule page 
 - une **aperçu 3D temps réel** propulsée par Three.js (orbite, filaire, cadrage automatique) ;
 - un **inspecteur** qui permet de modifier n'importe quel objet **au clic, sans réécrire de code** ;
 - des **poignées de transformation « à la Blender »** (déplacer, tourner, redimensionner) directement dans la vue 3D ;
-- des **exports** vers `.glb` (web / moteurs de jeu), `.stl` (impression 3D), `.step` (CAO) et `.png` (aperçu).
+- un **environnement complet « à la Blender »** : navigation par vues (gizmo de
+  vue, pavé 1/3/7 + opposés, 5, `.`, `Home`), outliner, historique undo/redo,
+  console + contrôle d'assemblage, autosave, glisser-déposer ;
+- des **imports** (`.glb`, `.obj`, `.stl`) et des **exports** (`.glb`, `.stl`,
+  `.step`, `.obj`, `.3mf`, `.svg`, `.png` de la vue ou planche 4 vues),
+  plus l'enregistrement/ouverture de documents `.sculta`.
 
 Le dépôt embarque un modèle d'exemple complet : **`renault4l-taxi.sculta`**,
 une Renault 4L taxi modélisée entièrement en Sculta-Pipe (coque extrudée,
@@ -31,7 +36,8 @@ npm run dev        # http://localhost:5173
 | `npm run build`   | Build de production dans `dist/`                 |
 | `npm run preview` | Sert le build de production (port 4173)          |
 
-Prérequis : Node.js ≥ 18. Le binaire `sculta.wasm` est servi depuis `public/`,
+Prérequis : **Node.js 20.19+ ou 22.12+** (exigence de Vite 8). Le binaire
+`sculta.wasm` est embarqué dans le paquet npm `sculta-3d` et bundlé par Vite,
 il n'y a **ni Rust ni toolchain à installer** côté utilisateur.
 
 > **Note proxy / tunnel** : `vite.config.js` active `allowedHosts: true` sur le
@@ -70,6 +76,47 @@ rotation + couleur), le **dupliquer**, le **renommer**, le **supprimer**,
 une opération existante. Toutes ces actions réécrivent le code source,
 qui reste la seule source de vérité.
 
+### Navigation et vues
+
+- **Gizmo de vue** (haut-gauche de la vue 3D) : cliquez une pastille d'axe pour
+  passer en vue Face (+X), Côté (+Y), Dessus (+Z) — recliquez pour l'opposé.
+  Le bouton **Ortho** bascule entre projection perspective et orthographique.
+- **Clavier** : `1`/`3`/`7` = Face / Côté / Dessus (avec `Maj` ou `Ctrl` =
+  opposés), `5` = Ortho/Persp, `.` = cadrer la sélection, `Home` = cadrer tout.
+- **Souris** : clic gauche = orbite, clic droit = panoramique, molette = zoom.
+
+### Outliner, historique, autosave
+
+- **Outliner** (colonne droite) : liste des pièces avec pastille de couleur ;
+  clic = sélection, double-clic = cadrer, champ **Filtrer** pour chercher.
+- **Annuler / Rétablir** (`Ctrl+Z` / `Ctrl+Y`, boutons de la barre d'outils) :
+  restaure le code **et** le cadrage ; les séries de curseurs sont groupées.
+- **Autosave** : le code en cours est conservé dans le navigateur et restauré
+  au rechargement (brouillon local, effacé par *Reset*).
+- **Glisser-déposer** : déposez un `.sculta` (l'ouvre) ou un `.glb`/`.obj`/`.stl`
+  (l'importe comme pièce) directement sur la fenêtre.
+
+### Raccourcis de scène
+
+| Touche | Action |
+| ------ | ------ |
+| `Ctrl+Entrée` | Exécuter le code |
+| `G` / `R` / `S` | Déplacer / Tourner / Redimensionner la sélection (poignées) |
+| `X` / `Y` / `Z` | Contraindre la poignée à un axe |
+| `Maj+D` | Dupliquer la sélection |
+| `Suppr` / `Retour arrière` | Supprimer la sélection |
+| `F2` | Renommer la sélection |
+| `Échap` | Désélectionner / fermer un menu |
+| `?` | Aide et liste complète des raccourcis |
+
+### Console et contrôle d'assemblage
+
+La console (sous la vue 3D) reste toujours visible. Onglet **Sortie** : compte
+rendu d'exécution (temps, dimensions et volume par pièce). Onglet **Contrôle**
+(bouton *Analyser*) : exécute le **lint** du moteur et regroupe les problèmes
+par gravité — intersections entre pièces, contacts, aspects extrêmes — chaque
+ligne cliquable sélectionne la pièce concernée.
+
 ### Poignées 3D (gizmo)
 
 Le gizmo permet de déplacer, tourner et redimensionner la pièce sélectionnée
@@ -93,12 +140,25 @@ les assemblages vus de dessus ou les parois à contre-jour.
 
 ### Exports
 
+Menu **Exporter** de la barre d'outils :
+
 | Format | Usage |
 | ------ | ----- |
 | `.glb`  | Web, AR/VR, moteurs de jeu (glTF binaire, hiérarchie conservée) |
 | `.stl`  | Impression 3D |
 | `.step` | CAO / FAO |
-| `.png`  | Aperçu image de la vue courante |
+| `.obj`  | Échange universel |
+| `.3mf`  | Impression 3D moderne (couleurs / matériaux) |
+| `.svg`  | Dessin vectoriel de la vue courante |
+| `.png` (vue) | Image de la vue courante |
+| `.png` (4 vues) | Planche face / côté / dessus / iso |
+
+**Importer** (`Fichier ▸ Importer…` ou glisser-déposer) accepte `.glb`, `.obj`
+et `.stl` : le maillage est ajouté comme pièce (`nom = load("fichier.glb")`) et
+ses matériaux d'origine sont conservés. Un maillage multi-coques (assemblage
+de plusieurs volumes) est accepté sans le contrôle strict de coque — la
+sortie le signale. Documents : **Ouvrir** / **Enregistrer** manipulent des
+fichiers `.sculta` (texte Sculta-Pipe).
 
 ---
 
@@ -125,11 +185,14 @@ même effet en cm et en mm.
 sculta-studio/
 ├── index.html               # Structure de l'interface (barre d'outils, panneaux, vues)
 ├── public/
-│   ├── sculta.wasm          # Moteur Sculta compilé (chargé localement, zéro CDN)
-│   └── favicon.svg, icons.svg
+│   └── favicon.svg          # Le WASM vient du paquet npm sculta-3d (bundlé par Vite)
 ├── src/
-│   ├── main.js              # App UI ↔ moteur : édition, éval, exports, statut, exemples
+│   ├── main.js              # App UI ↔ moteur : édition, éval, exports/imports, doc, statut
 │   ├── style.css            # Thème complet de l'application
+│   ├── view-nav.js          # Gizmo de vue, vues 1/3/7, ortho/persp, animation caméra
+│   ├── history.js           # Historique undo/redo (code + caméra, fusion des rafales)
+│   ├── outliner.js          # Liste des pièces (sélection, cadrage, filtre)
+│   ├── lint-ui.js           # Onglet Contrôle : lint groupé par gravité
 │   ├── axes.js              # Pont d'unités et de repères (code ↔ Three.js ↔ glTF)
 │   ├── transform.js         # Lecture/écriture de move/rot/scale dans une chaîne de pièces
 │   ├── inspector.js         # Analyse lexicale du code : paramètres modifiables par pièce
@@ -141,8 +204,10 @@ sculta-studio/
 │   ├── gizmo-math.js        # Maths du gizmo : rayon/droite, rayon/plan, angles, rapports
 │   ├── light.js             # Réglage de l'éclairage (Three.js)
 │   ├── light-ui.js          # Panneau de contrôle de l'éclairage
-│   └── resizers.js          # Panneaux redimensionnables
+│   ├── resizers.js          # Panneaux redimensionnables
 ├── renault4l-taxi.sculta    # Modèle d'exemple complet (Renault 4L taxi, en mm)
+├── kart-01.glb, kart-02.glb # Maillages d'essai pour l'import multi-coques
+├── .verify/                 # Vérifications reproductibles (node .verify/check.mjs)
 └── vite.config.js           # Dev/preview 0.0.0.0, allowedHosts, chunkSizeWarningLimit
 ```
 

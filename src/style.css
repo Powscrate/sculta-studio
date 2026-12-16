@@ -613,7 +613,7 @@ body.resizing-col * { pointer-events: none; }
   flex-wrap: wrap;
   justify-content: flex-end;
   gap: 8px;
-  max-width: calc(100% - 24px);
+  max-width: calc(100% - 140px);   /* laisse le coin au gizmo de navigation */
   z-index: 15;
 }
 /* Les boutons ne doivent jamais être rognés par le bord de la vue. */
@@ -858,6 +858,29 @@ body.resizing-col * { pointer-events: none; }
 
 .modal-close:hover { color: var(--text); }
 
+.prompt-panel { max-width: 440px; }
+.prompt-label {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  font-size: 13px;
+  color: var(--text-dim);
+}
+.prompt-input {
+  width: 100%;
+  padding: 9px 11px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--bg);
+  color: var(--text);
+  font: inherit;
+  font-size: 14px;
+}
+.prompt-input:focus { outline: 2px solid var(--accent); outline-offset: 1px; border-color: transparent; }
+
+.prompt-caption { font-size: 12px; color: var(--text-dim); }
+.prompt-panel .modal-content { padding: 16px 20px; }
+
 .modal-content {
   flex: 1;
   overflow: auto;
@@ -1023,10 +1046,9 @@ body.resizing-col * { pointer-events: none; }
 /* Plus qu'un contenu : le conteneur est désormais la colonne `.panel-inspector`. */
 .inspector { display: contents; }
 
-/* Sans sélection, la colonne disparaît : le séparateur droit aussi, sinon il
-   resterait un trait orphelin collé au bord de la fenêtre. */
-#inspector[hidden] ~ .gutter { display: none; }
-.split:has(#inspector[hidden]) #gutter-right { display: none; }
+/* La colonne de droite (Scène / Réglages / Console) est toujours présente :
+   le séparateur droit aussi. Sans sélection, seul l'étage « Réglages » se
+   replie, laissant toute la hauteur à la Scène et à la Console. */
 
 .inspector-head {
   display: flex;
@@ -1769,4 +1791,326 @@ body.gizmo-dragging .preview-canvas { cursor: grabbing !important; }
 @keyframes gizmo-ring-in {
   from { opacity: 0; transform: scale(0.92); }
   to   { opacity: 1; transform: scale(1); }
+}
+
+/* ==========================================================================
+   SCULTA STUDIO — ENVIRONNEMENT 3D COMPLET
+   Colonne droite à trois étages (Scène / Réglages / Console), menus de la
+   barre d'outils, gizmo de navigation, raccourcis.
+   ========================================================================== */
+
+/* --- Barre d'outils : menus déroulants ----------------------------------- */
+.menu-wrap { position: relative; display: inline-flex; }
+.toolbar-help { width: 32px; padding: 0; flex-shrink: 0; }
+.btn-ghost { background: transparent; }
+
+.dropdown {
+  /* Position fixe calculée au clic (voir toggleExportMenu) : la barre d'outils
+     a un défilement horizontal qui rognerait un menu en position absolue. */
+  position: fixed;
+  top: 52px;
+  left: 16px;
+  z-index: 60;
+  min-width: 262px;
+  padding: 5px;
+  border-radius: 10px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  box-shadow: var(--shadow);
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+.dropdown[hidden] { display: none; }
+.dropdown-item {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 1px;
+  width: 100%;
+  padding: 7px 10px;
+  border: none;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--text);
+  font-size: 12.5px;
+  font-weight: 600;
+  text-align: left;
+  cursor: pointer;
+}
+.dropdown-item small { font-size: 10.5px; font-weight: 400; color: var(--text-dim); }
+.dropdown-item:hover, .dropdown-item:focus-visible { background: var(--accent-bg); outline: none; }
+.dropdown-item:disabled { opacity: 0.4; cursor: not-allowed; }
+.dropdown-sep { height: 1px; margin: 3px 4px; background: var(--border); }
+
+/* --- Colonne de droite : Scène / Inspecteur / Console -------------------- */
+.panel-right-col {
+  width: 370px;
+  min-width: 280px;
+  max-width: 620px;
+  flex: 0 0 auto;
+  background: var(--surface);
+  border-left: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.outliner { flex: 0 0 auto; max-height: 21vh; min-height: 86px; }
+.panel-right-col:has(#inspector[hidden]) .outliner { flex: 1 1 auto; max-height: none; }
+.outliner .panel-section-header { gap: 8px; }
+.outliner h3 { display: inline-flex; align-items: center; gap: 6px; }
+.outliner-count {
+  font-size: 10px;
+  font-weight: 600;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--accent-bg);
+  color: var(--accent);
+  font-variant-numeric: tabular-nums;
+}
+.outliner-filter {
+  flex: 0 1 120px;
+  min-width: 60px;
+  height: 24px;
+  padding: 0 8px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--code-bg);
+  color: var(--text);
+  font-size: 11.5px;
+  outline: none;
+}
+.outliner-filter:focus { border-color: var(--border-focus); }
+.outliner-list { overflow-y: auto; padding: 5px 6px 6px; display: flex; flex-direction: column; gap: 1px; min-height: 0; }
+.outliner-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 5px 8px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text);
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+}
+.outliner-row:hover { background: var(--surface-hover); }
+.outliner-row.active { background: var(--accent-bg); color: var(--accent); font-weight: 600; }
+.outliner-swatch { width: 9px; height: 9px; border-radius: 3px; flex-shrink: 0; border: 1px solid rgba(255,255,255,0.15); }
+.outliner-name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.outliner-empty { padding: 10px 8px; font-size: 11.5px; color: var(--text-dim); text-align: center; line-height: 1.5; }
+.outliner-empty span { color: var(--text-muted); font-size: 10.5px; }
+
+#inspector {
+  flex: 1 1 auto;
+  min-height: 120px;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  border-top: 1px solid var(--border);
+}
+#inspector[hidden] { display: none; }
+#inspector .inspector-body { flex: 1 1 auto; min-height: 0; }
+
+/* --- Console (toujours visible) ------------------------------------------ */
+.console-panel { flex: 0 0 auto; height: 30vh; min-height: 150px; max-height: 52vh; border-top: 1px solid var(--border); background: var(--code-bg); margin-top: auto; }
+.console-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 8px 5px 6px;
+  border-bottom: 1px solid var(--border);
+  background: rgba(0,0,0,0.18);
+  flex-shrink: 0;
+}
+.console-tabs { display: flex; gap: 2px; }
+.console-tab {
+  height: 26px;
+  padding: 0 10px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-dim);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.console-tab:hover { color: var(--text); background: var(--surface-hover); }
+.console-tab.active { color: var(--accent); background: var(--accent-bg); }
+.console-head .panel-hint { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.console-panel .output-wrap { border: none; border-radius: 0; margin: 0; flex: 1; min-height: 0; }
+.lint-view { flex: 1; overflow: auto; padding: 8px 10px 12px; display: flex; flex-direction: column; gap: 8px; font-size: 12px; }
+.lint-view[hidden] { display: none; }
+.lint-empty { color: var(--text-dim); padding: 8px 4px; }
+.lint-head { padding: 6px 9px; border-radius: 7px; font-size: 12px; }
+.lint-head.ok { background: rgba(74, 222, 128, 0.12); color: var(--success); }
+.lint-head.warn { background: rgba(251, 191, 36, 0.12); color: var(--warning); }
+.lint-head .err { color: var(--danger); }
+.lint-list { display: flex; flex-direction: column; gap: 4px; }
+.lint-item { display: flex; align-items: flex-start; gap: 8px; padding: 6px 8px; border-radius: 7px; background: var(--surface); border: 1px solid var(--border); }
+.lint-badge { font-size: 9.5px; font-weight: 700; letter-spacing: 0.05em; padding: 2px 5px; border-radius: 4px; background: rgba(251, 191, 36, 0.18); color: var(--warning); flex-shrink: 0; margin-top: 1px; }
+.lint-item.sev-error .lint-badge { background: rgba(248, 113, 113, 0.2); color: var(--danger); }
+.lint-title { display: flex; flex-direction: column; gap: 2px; flex: 1; min-width: 0; }
+.lint-title b { font-size: 12px; }
+.lint-hint { font-size: 10.5px; color: var(--text-dim); line-height: 1.4; }
+.lint-where { display: flex; flex-wrap: wrap; gap: 4px; justify-content: flex-end; max-width: 45%; }
+.lint-chip {
+  padding: 2px 7px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--surface-hover);
+  color: var(--text);
+  font-size: 10.5px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.lint-chip:hover { border-color: var(--accent); color: var(--accent); }
+.lint-legend { font-size: 10.5px; color: var(--text-muted); padding: 0 4px; }
+
+/* --- Éditeur : sélecteur de dialecte ------------------------------------- */
+.editor-head-tools { display: flex; align-items: center; gap: 6px; }
+.dialect-select {
+  height: 28px;
+  padding: 0 8px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--code-bg);
+  color: var(--text);
+  font-size: 11.5px;
+  cursor: pointer;
+  outline: none;
+}
+.dialect-select:focus { border-color: var(--border-focus); }
+
+/* --- Gizmo de navigation (coin haut-gauche de la vue) -------------------- */
+.view-nav {
+  position: absolute;
+  top: 12px;
+  left: 12px;
+  z-index: 9;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  user-select: none;
+}
+.vn-dial {
+  position: relative;
+  width: 100px;
+  height: 100px;
+  border-radius: 50%;
+  background: radial-gradient(circle at 50% 45%, rgba(30, 35, 52, 0.72), rgba(14, 17, 26, 0.78));
+  border: 1px solid var(--border);
+  backdrop-filter: blur(6px);
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.35);
+}
+.vn-bubble {
+  position: absolute;
+  width: 22px;
+  height: 22px;
+  margin: -11px 0 0 -11px;
+  padding: 0;
+  border-radius: 50%;
+  border: 1.5px solid var(--c, #8b93aa);
+  background: var(--c, #8b93aa);
+  color: #0b0d14;
+  font-size: 10px;
+  font-weight: 800;
+  line-height: 1;
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  transition: transform 0.12s, opacity 0.12s;
+}
+.vn-bubble.neg { background: transparent; color: var(--c, #8b93aa); }
+.vn-bubble:hover { transform: scale(1.18); opacity: 1 !important; }
+.vn-bubble:focus-visible { outline: 2px solid #fff; outline-offset: 1px; }
+.vn-proj {
+  height: 24px;
+  padding: 0 10px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: rgba(18, 21, 32, 0.9);
+  color: var(--text-dim);
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  cursor: pointer;
+}
+.vn-proj:hover { color: var(--text); border-color: var(--border-focus); }
+.vn-proj.active { color: var(--accent); border-color: var(--accent); background: var(--accent-bg); }
+
+.view-label {
+  padding: 3px 9px;
+  max-width: 156px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  text-align: center;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: color-mix(in srgb, var(--surface) 82%, transparent);
+  color: var(--text-dim);
+  font-size: 10.5px;
+  font-weight: 600;
+  white-space: nowrap;
+  pointer-events: none;
+  backdrop-filter: blur(6px);
+}
+
+/* --- Dépôt de fichier ---------------------------------------------------- */
+.drop-veil {
+  position: absolute;
+  inset: 0;
+  z-index: 50;
+  display: grid;
+  place-items: center;
+  background: rgba(11, 13, 20, 0.78);
+  border: 2px dashed var(--accent);
+  border-radius: 4px;
+  color: var(--text);
+  font-size: 14px;
+  text-align: center;
+  padding: 24px;
+  pointer-events: none;
+}
+.drop-veil[hidden] { display: none; }
+.drop-veil b { color: var(--accent); }
+
+/* --- Aide des raccourcis ------------------------------------------------- */
+.modal-panel--help { max-width: 760px; }
+.help-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 14px 22px; }
+.help-group h4 {
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--text-muted);
+  margin-bottom: 6px;
+}
+.help-row { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; padding: 3px 0; font-size: 12.5px; color: var(--text-dim); }
+.help-row kbd, .editor-hint kbd {
+  display: inline-block;
+  padding: 1px 6px;
+  border-radius: 4px;
+  border: 1px solid var(--border);
+  background: var(--code-bg);
+  color: var(--text);
+  font-family: var(--mono);
+  font-size: 11px;
+  white-space: nowrap;
+}
+.statusbar-section:last-child { flex: 1; min-width: 0; justify-content: flex-end; }
+#status-message { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#btn-redo:disabled { opacity: 0.4; cursor: not-allowed; }
+
+/* --- Petits écrans : les colonnes s'empilent ----------------------------- */
+@media (max-width: 900px) {
+  .panel-right-col { width: 100% !important; max-width: 100%; flex: 0 0 auto; border-left: none; border-top: 1px solid var(--border); }
+  .outliner { max-height: 160px; }
+  #inspector { min-height: 0; max-height: none; }
+  .console-panel { height: 220px; max-height: none; }
+  .view-label { display: none; }
+  .vc-controls-wrap { min-height: 300px; }
 }

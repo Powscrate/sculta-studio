@@ -21,6 +21,7 @@ export function createResizers(ctx) {
   const { onResize } = ctx;
   const leftPanel = document.querySelector('.panel-left');
   const inspector = document.getElementById('inspector');
+  const rightCol = document.getElementById('right-col');
   const gutterLeft = document.getElementById('gutter-left');
   const gutterRight = document.getElementById('gutter-right');
   const split = document.querySelector('.split');
@@ -49,7 +50,7 @@ export function createResizers(ctx) {
     let effLeft = state.left;
     let effRight = state.inspector;
     const available = split ? split.clientWidth : window.innerWidth;
-    const shown = inspector && inspector.hidden ? 0 : effRight;
+    const shown = rightCol ? effRight : 0;
     const overflow = effLeft + shown + CENTER_MIN + GUTTERS - available;
     if (overflow > 0) {
       const takeLeft = Math.min(overflow, Math.max(0, effLeft - LIMITS.left.min));
@@ -59,7 +60,7 @@ export function createResizers(ctx) {
     }
 
     if (leftPanel) leftPanel.style.width = `${effLeft}px`;
-    if (inspector) inspector.style.width = `${effRight}px`;
+    if (rightCol) rightCol.style.width = `${effRight}px`;
 
     // Le canvas doit se recalculer : sans ça il garde son ancien ratio.
     requestAnimationFrame(() => onResize?.());
@@ -138,10 +139,10 @@ export function createResizers(ctx) {
 
     // L'inspecteur apparaît/disparaît : la largeur de la vue 3D change.
     if (inspector) {
-      // La largeur de l'inspecteur entre en jeu quand il apparaît : il faut
-      // recalculer les largeurs effectives, pas seulement prévenir le canvas.
-      new MutationObserver(() => { syncForViewport(); }).observe(inspector, {
-        attributes: true, attributeFilter: ['hidden', 'class'],
+      // L'ouverture de l'inspecteur change la répartition verticale de la
+      // colonne : on prévient la vue 3D sans toucher aux largeurs.
+      new MutationObserver(() => { onResize?.(); }).observe(inspector, {
+        attributes: true, attributeFilter: ['hidden'],
       });
     }
 
@@ -163,7 +164,7 @@ export function createResizers(ctx) {
     if (split) split.classList.toggle('is-stacked', stacked);
     if (stacked) {
       if (leftPanel) leftPanel.style.width = '';
-      if (inspector) inspector.style.width = '';
+      if (rightCol) rightCol.style.width = '';
     } else {
       // Recalcule les largeurs effectives (fenêtre étroite, inspecteur masqué…).
       apply({ persist: false });

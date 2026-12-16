@@ -19,5 +19,7 @@ export default defineConfig({
   build: {
     // three.js + le chargeur GLTF dépassent 500 kB minifiés : c'est attendu.
     chunkSizeWarningLimit: 900,
+    // Le WASM est importé par URL (`sculta-3d/wasm?url`) : Vite l'émet une
+    // seule fois dans dist/assets/ (plus de copie en double).
   },
 });

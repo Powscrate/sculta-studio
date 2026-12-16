@@ -20,6 +20,7 @@ export function createInspector(ctx) {
   const {
     getScene, getCamera, getRenderer, getMesh, codeEditor,
     onApply, // async (newCode) => void — réévalue le code et met à jour la preview
+    onUndo,  // facultatif : () => Promise|void — annulation GLOBALE (main.js)
     status,  // (kind, text) => void
   } = ctx;
 
@@ -56,6 +57,9 @@ export function createInspector(ctx) {
   }
 
   async function undoLast() {
+    // L'historique global (main.js) couvre TOUTES les modifications : quand il
+    // est fourni, c'est lui qui annule (réglages, gizmo, structure, exécution).
+    if (typeof onUndo === 'function') { await onUndo(); return true; }
     if (!history.length) return false;
     const previous = history.pop();
     burstOpen = false;
@@ -82,6 +86,7 @@ export function createInspector(ctx) {
    * été restauré (indépendamment du temps que prend la réévaluation).
    */
   function undoImmediate() {
+    if (typeof onUndo === 'function') { onUndo(); return true; }
     if (!history.length) return false;
     undoLast();      // la restauration aboutit de façon asynchrone
     return true;
@@ -147,7 +152,14 @@ export function createInspector(ctx) {
     mesh.traverse((child) => {
       if (!child.isMesh) return;
       const n = child.name || '';
-      if (n === name || n.startsWith(name + '.') || n.startsWith(name + '_mesh')) out.push(child);
+      if (n === name || n.startsWith(name + '.') || n.startsWith(name + '_mesh')) { out.push(child); return; }
+      // Maillage importé : le GLTFLoader crée un GROUPE nommé d'après la pièce
+      // (« kart_01 ») dont les mailles enfants sont anonymes (mesh_0, mesh_1…).
+      let p = child.parent;
+      while (p && p !== mesh) {
+        if (p.name === name) { out.push(child); return; }
+        p = p.parent;
+      }
     });
     return out;
   }
@@ -536,15 +548,14 @@ export function createInspector(ctx) {
     clearTimeout(burstTimer);
     burstTimer = setTimeout(() => { burstOpen = false; }, 700);
 
-    if (!opts.deferEditor) {
-      // Même longueur → on garde la position du curseur / du scroll
-      const delta = replacement.length - (end - start);
-      codeEditor.value = next;
-      codeEditor.scrollTop = codeEditor.scrollTop;
-      if (document.activeElement === codeEditor) {
-        const p = codeEditor.selectionStart > end ? codeEditor.selectionStart + delta : codeEditor.selectionStart;
-        codeEditor.setSelectionRange(p, p);
-      }
+    // Toujours réécrire l'éditeur : `scheduleApply` relit `codeEditor.value`.
+    // `deferEditor` évite seulement de déplacer le curseur d'un champ texte.
+    const delta = replacement.length - (end - start);
+    const selStart = codeEditor.selectionStart;
+    codeEditor.value = next;
+    if (!opts.deferEditor && document.activeElement === codeEditor) {
+      const p = selStart > end ? selStart + delta : selStart;
+      codeEditor.setSelectionRange(p, p);
     }
 
     source = next;
@@ -564,7 +575,7 @@ export function createInspector(ctx) {
         // Les offsets changent après réévaluation : on ré-analyse pour que les
         // contrôles suivants visent les bonnes plages.
         parts = inspectSource(codeEditor.value);
-        await onApply(codeEditor.value, { keepCamera: true, fromInspector: true });
+        await onApply(codeEditor.value, { keepCamera: true, fromInspector: true, burst: true });
         setLive('ok', 'Temps réel');
         // Le modèle vient d'être remplacé : on récupère les nouveaux offsets
         // depuis le texte courant, puis on rafraîchit les valeurs affichées.

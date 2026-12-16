@@ -289,11 +289,6 @@ export function createSceneUI(ctx) {
       bar.appendChild(actions);
       document.body.appendChild(bar);
 
-      const note = document.createElement('span');
-      note.style.cssText = 'font-size:10.5px;color:var(--text-muted)';
-      note.textContent = 'la forme combinée doit rester en dernier';
-      bar.appendChild(note);
-
       const done = (v) => { bar.remove(); document.removeEventListener('keydown', onKey); resolve(v); };
       const onKey = (e) => { if (e.key === 'Escape') done(false); };
       no.addEventListener('click', () => done(false));

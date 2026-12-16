@@ -139,10 +139,17 @@ export function createGizmo(ctx) {
 
   function partNodes(name) {
     const out = [];
-    getMesh()?.traverse((c) => {
+    const root = getMesh();
+    root?.traverse((c) => {
       if (!c.isMesh) return;
       const n = c.name || '';
-      if (n === name || n.startsWith(name + '.') || n.startsWith(name + '_mesh')) out.push(c);
+      if (n === name || n.startsWith(name + '.') || n.startsWith(name + '_mesh')) { out.push(c); return; }
+      // Pièce importée : les mailles vivent sous un GROUPE portant le nom.
+      let p = c.parent;
+      while (p && p !== root) {
+        if (p.name === name) { out.push(c); return; }
+        p = p.parent;
+      }
     });
     return out;
   }

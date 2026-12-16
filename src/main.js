@@ -7,6 +7,7 @@
 
 import './style.css';
 import { loadSculta } from 'sculta-3d';
+import scultaWasmUrl from 'sculta-3d/wasm?url';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
@@ -16,14 +17,19 @@ import { createResizers } from './resizers.js';
 import { createGizmo } from './gizmo.js';
 import { createLightRig } from './light.js';
 import { createLightPanel } from './light-ui.js';
+import { createViewNav } from './view-nav.js';
+import { createHistory } from './history.js';
+import { createOutliner } from './outliner.js';
+import { createLintPanel } from './lint-ui.js';
 import { readTransform, rotationMatrix } from './transform.js';
 import { findPartAssignments } from './inspector.js';
 import { metersPerUnit, unitsPerMeter, unitFromCode } from './axes.js';
+import { uniqueName } from './scene-edit.js';
 
-// URL explicite du binaire WASM embarqué dans le bundle Vite (public/sculta.wasm).
-// On ne dépend pas de la résolution interne de sculta-3d, qui peut échouer selon
-// le bundler. Vite sert ce fichier sur /sculta.wasm avec le bon Content-Type.
-const WASM_URL = `${import.meta.env.BASE_URL || '/'}sculta.wasm`;
+// URL du binaire WASM, résolue par le bundler depuis le paquet sculta-3d :
+// une seule copie dans le build (l'ancienne version en dupliquait une dans
+// public/ et une autre dans dist/assets/, 2 × 1,3 Mo).
+const WASM_URL = scultaWasmUrl;
 
 // ---------------------------------------------------------------------------
 // Références DOM
@@ -33,17 +39,31 @@ const qs = (sel) => document.querySelector(sel);
 
 const btnRun       = $('btn-run');
 const btnSpec      = $('btn-spec');
-const btnExportGlb = $('btn-export-glb');
-const btnExportStl = $('btn-export-stl');
-const btnExportStep= $('btn-export-step');
-const btnExportPng = $('btn-export-png');
 const btnUndo      = $('btn-undo');
+const btnRedo      = $('btn-redo');
 const btnReset     = $('btn-reset');
 const btnClear     = $('btn-clear-editor');
 const btnOrbit     = $('btn-orbit');
 const btnWireframe = $('btn-wireframe');
 const btnFit       = $('btn-fit');
+const btnOpen      = $('btn-open');
+const btnSave      = $('btn-save');
+const btnExport    = $('btn-export');
+const exportMenu   = $('export-menu');
+const fileOpen     = $('file-open');
+const fileImport   = $('file-import');
+const dialectSelect= $('dialect-select');
 const unitSelect   = $('unit-select');
+const outlinerList = $('outliner-list');
+const outlinerCount= $('outliner-count');
+const outlinerFilter = $('outliner-filter');
+const tabOut       = $('tab-out');
+const tabLint      = $('tab-lint');
+const lintView     = $('lint-view');
+const btnRunLint   = $('btn-run-lint');
+const btnCopyOutput= $('btn-copy-output');
+const brandFile    = $('brand-file');
+const dropVeil     = $('drop-veil');
 
 const codeEditor   = $('code-editor');
 const exampleGrid  = $('example-grid');
@@ -72,7 +92,9 @@ const modalTopic   = $('modal-topic');
 let engine        = null;   // ScultaEngine
 let session       = null;   // ScultaSession
 let scene         = null;   // Three.js Scene
-let camera        = null;   // Three.js Camera
+let camera        = null;   // caméra ACTIVE (perspective ou orthographique)
+let perspCam      = null;   // caméra perspective (45°)
+let orthoCam      = null;   // caméra orthographique (vues alignées)
 let renderer      = null;   // Three.js WebGLRenderer
 let controls      = null;   // OrbitControls
 let currentMesh   = null;   // Objet affiché (groupe de toutes les pièces de la scène)
@@ -87,12 +109,17 @@ let resizers       = null;  // Séparateurs redimensionnables
 let gizmo          = null;  // Poignées de transformation dans la vue 3D
 let lightRig       = null;  // Éclairage réglable de la scène
 let lightPanel     = null;  // Popover des réglages d'éclairage
-// Historique d'annulation unifié : chaque entrée est un code complet.
-// Il couvre les réglages de l'inspecteur ET les changements de structure
-// (création, suppression, ajout/retrait de modificateur).
-const codeHistory  = [];
-let historyBurst   = false;
-let historyTimer   = null;
+let viewNav        = null;  // Vues alignées + gizmo de navigation + ortho
+let outliner       = null;  // Liste des pièces (colonne de droite)
+let lintPanel      = null;  // Panneau « Contrôle »
+let history        = null;  // Historique Annuler / Rétablir unifié
+let dialect        = 'pipe';// Langage du code : 'pipe' ou 'compact'
+let docName        = 'sans-titre';  // nom du document courant (.sculta)
+const assets       = new Map();     // maillages importés : nom → octets
+let lastObsParts   = [];    // noms de pièces renvoyés par la dernière exécution
+let appliedCode    = '';    // code actuellement appliqué au moteur (dernier succès)
+let savedCode      = '';    // code au dernier enregistrement / ouverture
+let lastRelaxed    = false; // dernier rendu accepté en mode permissif (import multi-coques)
 
 // ---------------------------------------------------------------------------
 // Aperçu immédiat pendant un glissement de poignée
@@ -122,12 +149,7 @@ function previewTransform(code, info) {
 
   // Premier appel d'un glissement : on mémorise les matrices d'origine.
   if (!gizmoPreview || gizmoPreview.name !== name) {
-    const nodes = [];
-    currentMesh.traverse((c) => {
-      if (!c.isMesh) return;
-      const n = c.name || '';
-      if (n === name || n.startsWith(name + '.') || n.startsWith(name + '_mesh')) nodes.push(c);
-    });
+    const nodes = meshNodesOf(name);
     if (!nodes.length) return;
     const base = new Map();
     for (const n of nodes) base.set(n, n.matrixWorld.clone());
@@ -196,53 +218,213 @@ function previewTransform(code, info) {
 // Historique
 // ---------------------------------------------------------------------------
 
-function rememberState(code) {
-  if (typeof code !== 'string') return;
-  if (!historyBurst) {
-    // On garde aussi la caméra : annuler une création ne doit pas laisser la
-    // vue zoomée sur un objet qui vient de disparaître.
-    const view = (camera && controls) ? {
-      position: camera.position.clone(),
-      target: controls.target.clone(),
-      near: camera.near,
-      far: camera.far,
-    } : null;
-    codeHistory.push({ code, view });
-    if (codeHistory.length > 80) codeHistory.shift();
-    historyBurst = true;
-  }
-  clearTimeout(historyTimer);
-  historyTimer = setTimeout(() => { historyBurst = false; }, 700);
+/**
+ * Mémorise l'état courant comme point d'annulation, AVANT d'appliquer `code`.
+ * La vue (caméra, projection) est capturée pour qu'annuler remette aussi le
+ * cadrage d'avant la modification.
+ */
+function rememberState(code, opts = {}) {
+  if (typeof code !== 'string' || !history) return;
+  history.remember(code, { burst: !!opts.burst, view: opts.view ?? captureView() });
 }
 
-/** Restaure le dernier état mémorisé. Renvoie false si l'historique est vide. */
-async function restorePreviousState() {
-  if (!codeHistory.length) return false;
-  const entry = codeHistory.pop();
-  const previous = entry.code;
-  historyBurst = false;
-  clearTimeout(historyTimer);
-  codeEditor.value = previous;
-  inspector?.setSource(previous, { keepHistory: true });
-  setStatus('loading', 'Annulation…');
+/** Instantané de la vue pour l'historique. */
+function captureView() {
+  return viewNav ? viewNav.snapshot() : null;
+}
+
+// --- Vue de l'interface (onglets de la console, outliner, lignes du code) ---
+
+function setConsoleTab(tab) {
+  const isLint = tab === 'lint';
+  tabOut?.classList.toggle('active', !isLint);
+  tabLint?.classList.toggle('active', isLint);
+  tabOut?.setAttribute('aria-selected', String(!isLint));
+  tabLint?.setAttribute('aria-selected', String(isLint));
+  if (outputJson) outputJson.hidden = isLint;
+  if (lintView) lintView.hidden = !isLint;
+  if (isLint) lintPanel?.refresh(false);
+  else if (lintPanel) lintPanel.invalidate();
+}
+
+function refreshOutliner() {
+  outliner?.sync();
+}
+
+function partMaterialColor(name) {
+  let color = null;
+  for (const c of meshNodesOf(name)) {
+    if (color) break;
+    const mat = Array.isArray(c.material) ? c.material[0] : c.material;
+    if (mat?.color) color = `#${mat.color.getHexString()}`;
+  }
+  return color;
+}
+
+/** Cadre une boîte monde (Three) en gardant la direction de vue courante. */
+function frameBox(box, opts = {}) {
+  if (!box || box.isEmpty() || !camera || !controls) return;
+  const center = box.getCenter(new THREE.Vector3());
+  const size = box.getSize(new THREE.Vector3());
+  const radius = Math.max(size.length() / 2, 1e-5);
+  const dir = camera.position.clone().sub(controls.target);
+  if (dir.lengthSq() < 1e-10) dir.set(0.85, 0.72, 1.15);
+  dir.normalize();
+  const margin = opts.margin ?? 1.35;
+
+  // Distance pour que la sphère englobante tienne dans le cadre (vertical ET
+  // horizontal) : fov vertical en perspective, hauteur de champ en ortho.
+  let dist;
+  if (camera.isOrthographicCamera) {
+    const aspect = camera.right !== camera.left ? (camera.right - camera.left) / (camera.top - camera.bottom) : 1;
+    const halfH = Math.max(radius * margin, 1e-5);
+    viewNav?.setOrthoHeight(halfH * 2 * Math.max(1, 1 / aspect));
+    camera.zoom = 1;
+    camera.updateProjectionMatrix();
+    dist = Math.max(camera.position.distanceTo(controls.target), radius * 3);
+  } else {
+    const tanV = Math.tan(THREE.MathUtils.degToRad(camera.fov / 2));
+    const aspect = camera.aspect || 1;
+    const tanH = tanV * aspect;
+    dist = (radius * margin) / Math.min(tanV, tanH);
+  }
+  dist = Math.max(dist, radius * 1.05);
+  camera.position.copy(center).addScaledVector(dir, dist);
+  camera.near = Math.max(dist / 2000, 0.0001);
+  camera.far = Math.max(dist * 100, 10);
+  camera.updateProjectionMatrix();
+  controls.target.copy(center);
+  controls.minDistance = Math.max(dist / 50, 1e-5);
+  controls.maxDistance = Math.max(dist * 50, 1);
+  controls.update();
+  renderer?.render(scene, camera);
+}
+
+/**
+ * Mailles d'une pièce. Trois cas : mailles nommées d'après la pièce, mailles
+ * « nom.1 », « nom_mesh… », ou mailles sous un GROUPE nommé d'après la pièce
+ * (maillages importés : le GLTFLoader nomme le groupe, pas ses enfants).
+ */
+function meshNodesOf(name) {
+  const out = [];
+  const root = currentMesh;
+  root?.traverse((c) => {
+    if (!c.isMesh) return;
+    const n = c.name || '';
+    if (n === name || n.startsWith(name + '.') || n.startsWith(name + '_mesh')) { out.push(c); return; }
+    let p = c.parent;
+    while (p && p !== root) {
+      if (p.name === name) { out.push(c); return; }
+      p = p.parent;
+    }
+  });
+  return out;
+}
+
+/** Cadre la pièce sélectionnée (touche « . »), ou tout le modèle. */
+function frameSelection() {
+  const name = inspector?.getSelected();
+  if (!name) { fitCameraToMesh(); return; }
+  const box = new THREE.Box3();
+  for (const c of meshNodesOf(name)) box.expandByObject(c);
+  if (box.isEmpty()) { fitCameraToMesh(); return; }
+  frameBox(box);
+  setStatus('ready', `Cadré sur « ${name} »`);
+}
+
+/**
+ * Restaure une entrée d'historique (code + vue) dans les deux sens.
+ */
+async function applyHistoryEntry(entry, label) {
+  if (!entry) return false;
+  const code = entry.code;
+  codeEditor.value = code;
+  inspector?.setSource(code, { keepHistory: true });
+  setStatus('loading', label === 'redo' ? 'Rétablissement…' : 'Annulation…');
+  // Retour à un état vide (avant la toute première exécution) : la scène
+  // disparaît, on ne lance pas d'évaluation sur du code blanc.
+  if (!code.trim()) {
+    try {
+      if (session) { session.free(); session = engine.createSession(); }
+      appliedCode = '';
+      appliedCode = code;
+      clearPreviewMesh();
+      showEmptyOverlay();
+      lastObsParts = [];
+      refreshOutliner();
+      lintPanel?.invalidate();
+      if (entry.view && viewNav) viewNav.restore(entry.view);
+      history?.breakBurst();
+      updateHistoryButtons();
+      markDirty();
+      setStatus('ready', label === 'redo' ? 'Rétabli (scène vide)' : 'Annulé (scène vide)');
+    } catch (err) {
+      setStatus('error', `${err.message}`);
+    }
+    return true;
+  }
   try {
-    await applyLiveEdit(previous, { keepCamera: true, remember: false });
-    // On remet la caméra exactement là où elle était avant la modification.
-    if (entry.view && camera && controls) {
-      camera.position.copy(entry.view.position);
-      controls.target.copy(entry.view.target);
-      camera.near = entry.view.near;
-      camera.far = entry.view.far;
+    await applyLiveEdit(code, { keepCamera: true, remember: false });
+    history?.breakBurst();
+    if (entry.view && viewNav) {
+      viewNav.restore(entry.view);
+      renderer?.render(scene, camera);
+    } else if (entry.view && camera && controls) {
+      camera.position.fromArray(entry.view.pos);
+      controls.target.fromArray(entry.view.target);
       camera.updateProjectionMatrix();
       controls.update();
-      renderer?.render(scene, camera);
     }
-    setStatus('ready', 'Annulé');
+    refreshOutliner();
+    markDirty();
+    setStatus('ready', label === 'redo' ? 'Rétabli' : 'Annulé');
+    return true;
   } catch (err) {
-    setStatus('error', `Annulation impossible : ${err.message}`);
+    setStatus('error', `${label === 'redo' ? 'Rétablissement' : 'Annulation'} impossible : ${err.message}`);
+    return true;
   }
-  return true;
 }
+
+/** Annule la dernière étape (Ctrl+Z, bouton ↩). */
+async function undo() {
+  if (history?.canUndo()) {
+    await applyHistoryEntry(history.undo(), 'undo');
+    return;
+  }
+  // Repli : dernière transaction du moteur (si le code n'a jamais changé).
+  setBusy(true);
+  try {
+    if (!session || !currentMesh) {
+      showError('Rien à annuler : la scène est vide.');
+      return;
+    }
+    const res = session.tx('undo');
+    showOutput(res);
+    try { await loadPreviewFromSession(); } catch (_) { clearPreviewMesh(); showEmptyOverlay(); }
+    setStatus('ready', 'Annulé (dernière transaction du moteur)');
+  } catch (err) {
+    showError(`Annulation échouée: ${err.message}`);
+  } finally {
+    setBusy(false);
+  }
+}
+
+/** Rétablit l'étape annulée (Ctrl+Y / Ctrl+Maj+Z, bouton ↪). */
+async function redo() {
+  if (!history?.canRedo()) {
+    setStatus('ready', 'Rien à rétablir');
+    return;
+  }
+  await applyHistoryEntry(history.redo(), 'redo');
+}
+
+function updateHistoryButtons() {
+  if (btnUndo) btnUndo.disabled = !(history?.canUndo());
+  if (btnRedo) btnRedo.disabled = !(history?.canRedo());
+  const btnInsUndo = document.getElementById('inspector-undo');
+  if (btnInsUndo) btnInsUndo.disabled = !(history?.canUndo());
+}
+
 const ORIGINAL_TITLES = new Map();   // infobulles d'origine, restaurées quand une action se réactive
 
 // ---------------------------------------------------------------------------
@@ -351,12 +533,13 @@ function condenseError(message) {
 function showError(message) {
   const pretty = condenseError(message);
   setStatus('error', pretty.split('\n')[0].slice(0, 120));
-  if (outputJson) outputJson.textContent = `// Erreur\n${pretty}`;
+  if (outputJson) outputJson.textContent = `Erreur\n${pretty}`;
   console.error(message);
 }
 
-function downloadBlob(bytes, filename, mime = 'application/octet-stream') {
-  const blob = new Blob([bytes], { type: mime });
+/** Enregistre des octets ou du texte comme fichier téléchargé. */
+function downloadBlob(data, filename, mime = 'application/octet-stream') {
+  const blob = new Blob([data], { type: mime });
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url;
@@ -364,7 +547,7 @@ function downloadBlob(bytes, filename, mime = 'application/octet-stream') {
   document.body.appendChild(a);
   a.click();
   document.body.removeChild(a);
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  setTimeout(() => URL.revokeObjectURL(url), 1500);
 }
 
 function formatNumber(value) {
@@ -379,7 +562,10 @@ function buildObservationText(obs, modelUnit) {
   const names = Object.keys(parts);
   const warnings = Array.isArray(obs?.warnings) ? obs.warnings : [];
 
-  lines.push(`${obs?.ok === false ? 'ÉCHEC' : 'OK'} — ${formatNumber(obs?.elapsed_ms ?? 0)} ms — ${names.length} pièce(s) — unité: ${modelUnit || unit}`);
+  const head = obs?.ok === false
+    ? (lastRelaxed ? 'CHARGÉ (contrôle strict désactivé pour ce maillage)' : 'ÉCHEC')
+    : 'OK';
+  lines.push(`${head} — ${formatNumber(obs?.elapsed_ms ?? 0)} ms — ${names.length} pièce(s) — unité: ${modelUnit || unit}`);
   for (const name of names) {
     const inv = parts[name] || {};
     const size = Array.isArray(inv.size) ? inv.size.map((v) => formatNumber(v)).join(' × ') : '—';
@@ -428,12 +614,40 @@ async function refreshSpec() {
 // le script n'a pas été validé sur une session de travail jetable. Cela évite
 // que des pièces de l'exécution précédente restent affichées (ou que la scène
 // soit partiellement mise à jour en cas d'erreur).
-function evaluateInSandbox(code) {
-  const scratch = engine.createSession();
+/** Crée une session moteur et lui réenregistre les maillages importés. */
+function newSession() {
+  const s = engine.createSession();
+  for (const [name, bytes] of assets) { try { s.insertAsset(name, bytes); } catch (_) {} }
+  return s;
+}
+
+function evalOpts(strict = true) {
+  return { dialect, strict, unit };
+}
+
+// Un maillage importé (GLB/OBJ/STL réel) est presque toujours composé de
+// plusieurs coques qui se chevauchent : le mode strict du moteur refuse ces
+// assemblages (« multi-shell result »). Dans ce cas seulement — et jamais
+// pour du code écrit à la main — on réessaie en mode permissif : le moteur
+// accepte, émet un avertissement, et tout le reste (rendu, exports, lint)
+// fonctionne. L'avertissement est affiché dans la sortie.
+const RELAXABLE = /multi-shell|overlapping\/self-intersecting/i;
+
+function evalScene(sess, code) {
   try {
-    const obs = scratch.eval(code, { dialect: 'pipe', strict: true, unit });
+    return { obs: sess.eval(code, evalOpts(true)), relaxed: false };
+  } catch (err) {
+    if (!RELAXABLE.test(String(err?.message || ''))) throw err;
+    return { obs: sess.eval(code, evalOpts(false)), relaxed: true };
+  }
+}
+
+function evaluateInSandbox(code) {
+  const scratch = newSession();
+  try {
+    const { obs, relaxed } = evalScene(scratch, code);
     const glb = scratch.exportSceneBytes('glb');
-    return { obs, glb };
+    return { obs, glb, relaxed };
   } finally {
     scratch.free();
   }
@@ -451,18 +665,33 @@ async function runCode() {
   }
 
   setBusy(true);
+  const before = appliedCode;
+  const viewBefore = captureView();   // cadrage d'AVANT l'exécution (avant recadrage)
   try {
     // 1) Évaluation + export GLB de la scène COMPLÈTE (toutes les pièces nommées)
-    const { obs, glb } = evaluateInSandbox(code);
+    const { obs, glb, relaxed } = evaluateInSandbox(code);
+    lastRelaxed = relaxed;
 
     // 2) La scène est valide : on recrée la session de travail à partir du code
     //    (état toujours cohérent, aucun résidu de l'exécution précédente).
     if (session) session.free();
-    session = engine.createSession();
-    session.eval(code, { dialect: 'pipe', strict: true, unit });
+    session = newSession();
+    evalScene(session, code);
 
     // 3) Aperçu Three.js + sortie
     await loadGlbBytes(glb);
+    // Étape d'historique : Exécuter est une action annulable, comme dans un
+    // éditeur de code. On mémorise le code ET la vue d'avant l'exécution.
+    if (before !== code) rememberState(before, { view: viewBefore });
+    appliedCode = code;
+    history?.breakBurst();
+    updateHistoryButtons();
+    lastObsParts = obs?.parts ? Object.keys(obs.parts) : [];
+    refreshOutliner();
+    lintPanel?.invalidate();
+    if (lintView && !lintView.hidden) lintPanel?.refresh(true);
+    markDirty();
+    autosaveNow();
     // `setSource` réinitialise l'historique d'annulation de l'inspecteur. Or
     // « Exécuter » ne change pas le code : il relance simplement la même
     // source (par exemple après un export). On conserve donc l'historique si
@@ -471,7 +700,9 @@ async function runCode() {
     showOutput(buildObservationText(obs, unit));
     if (statusRev) statusRev.textContent = `Révision: ${obs.rev ?? '—'}`;
     if (statusElapsed) statusElapsed.textContent = `Temps: ${formatNumber(obs.elapsed_ms ?? 0)} ms`;
-    setStatus('ready', `Exécuté avec succès (${formatNumber(obs.elapsed_ms ?? 0)} ms)`);
+    setStatus('ready', relaxed
+      ? `Exécuté avec succès (${formatNumber(obs.elapsed_ms ?? 0)} ms) — maillage multi-coques accepté sans contrôle strict`
+      : `Exécuté avec succès (${formatNumber(obs.elapsed_ms ?? 0)} ms)`);
   } catch (err) {
     const msg = err?.message || 'Erreur inconnue lors de l\'exécution.';
     showError(msg);
@@ -497,18 +728,26 @@ async function runCode() {
 async function applyLiveEdit(code, opts = {}) {
   if (!engine) throw new Error('Moteur indisponible');
   // Toute modification passe par ici : c'est le point central pour alimenter
-  // l'historique d'annulation.
-  if (opts.remember !== false) rememberState(session ? codeEditor.value : code);
+  // l'historique. `opts.remember` peut être :
+  //   • false            → aucune nouvelle étape (restauration d'historique) ;
+  //   • une chaîne       → code d'AVANT (gizmo, structure, réglages) ;
+  //   • omis              → le code en vigueur avant cette modification.
+  // `opts.burst` fusionne les modifications rapprochées (curseur qu'on glisse).
+  if (opts.remember !== false) {
+    const before = typeof opts.remember === 'string' ? opts.remember : appliedCode;
+    rememberState(before, { burst: !!opts.burst });
+  }
 
   // ⚡ Chemin rapide : une SEULE session. On évalue dans une session neuve et,
   // si ça réussit, elle DEVIENT la session de travail. L'ancienne validation
   // en double session doublait le temps (≈ 2 × 130 ms) pour rien : le code est
   // déjà validé par l'évaluation stricte, et en cas d'échec on restaure.
   const previous = session;
-  const next = engine.createSession();
-  let obs, glb;
+  const next = newSession();
+  let obs, glb, relaxed = false;
   try {
-    obs = next.eval(code, { dialect: 'pipe', strict: true, unit });
+    ({ obs, relaxed } = evalScene(next, code));
+    lastRelaxed = relaxed;
     glb = next.exportSceneBytes('glb');
   } catch (err) {
     next.free();
@@ -517,6 +756,7 @@ async function applyLiveEdit(code, opts = {}) {
 
   session = next;
   if (previous) previous.free();
+  appliedCode = code;
 
   await loadGlbBytes(glb, { keepCamera: opts.keepCamera !== false });
 
@@ -528,7 +768,14 @@ async function applyLiveEdit(code, opts = {}) {
     // Rafraîchir aussi le détail : sinon le panneau affiche les faces et
     // volumes de l'état précédent, ce qui est trompeur après une modification.
     showOutput(buildObservationText(obs, unit));
+    lastObsParts = obs.parts ? Object.keys(obs.parts) : [];
   }
+  updateHistoryButtons();
+  refreshOutliner();
+  lintPanel?.invalidate();
+  if (lintView && !lintView.hidden) lintPanel?.refresh(true);
+  markDirty();
+  autosaveNow();
   setStatus('ready', 'Modifié en temps réel');
   return obs;
 }
@@ -646,7 +893,11 @@ function clearPreviewMesh() {
   if (currentMesh) {
     scene.remove(currentMesh);
     currentMesh.traverse((child) => {
-      if (child.isMesh && child.material) {
+      if (!child.isMesh) return;
+      // Libérer AUSSI la géométrie : sinon chaque rendu laissait ses buffers
+      // GPU derrière lui (fuite mémoire à chaque frappe en temps réel).
+      child.geometry?.dispose?.();
+      if (child.material) {
         if (Array.isArray(child.material)) child.material.forEach((m) => m.dispose());
         else child.material.dispose();
       }
@@ -680,8 +931,14 @@ function initThree() {
   scene = new THREE.Scene();
   scene.background = new THREE.Color(0x0b0d14);
 
-  camera = new THREE.PerspectiveCamera(45, width / height, 0.001, 200);
-  camera.position.set(1, 0.8, 1.2);
+  // Deux caméras, une seule active : perspective (45°, comme avant) ou
+  // orthographique (vues alignées « à la Blender »). `camera` pointe toujours
+  // sur l'active ; OrbitControls suit via setCamera().
+  perspCam = new THREE.PerspectiveCamera(45, width / height, 0.001, 200);
+  perspCam.position.set(1, 0.8, 1.2);
+  orthoCam = new THREE.OrthographicCamera(-width / height, width / height, 1, -1, -1000, 1000);
+  orthoCam.position.copy(perspCam.position);
+  camera = perspCam;
 
   renderer = new THREE.WebGLRenderer({ canvas: previewCanvas, antialias: true, alpha: false });
   renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
@@ -760,8 +1017,14 @@ function buildHelpers(box) {
   helpersGroup.add(axes);
 }
 
+let lastFrameTime = performance.now();
+
 function animate() {
   requestAnimationFrame(animate);
+  const now = performance.now();
+  const dt = Math.min((now - lastFrameTime) / 1000, 0.1);
+  lastFrameTime = now;
+  viewNav?.tick(dt);            // anim de vue en cours, bulles d'orientation, libellé
   if (controls) controls.update();
   if (orbitOn && currentMesh) {
     currentMesh.rotation.y += 0.006;
@@ -772,9 +1035,7 @@ function animate() {
 
 function fitCameraToMesh() {
   if (!currentMesh || !camera || !controls) return;
-
   const box = new THREE.Box3().setFromObject(currentMesh);
-
   if (box.isEmpty()) {
     showEmptyOverlay();
     camera.position.set(1, 0.8, 1.2);
@@ -782,50 +1043,28 @@ function fitCameraToMesh() {
     controls.update();
     return;
   }
-
+  // Cadrage sur la sphère englobante (valable en perspective comme en ortho),
+  // direction isométrique type Blender : dessus, légèrement à droite et devant.
+  const dir = new THREE.Vector3(0.85, 0.72, 1.15).normalize();
   const center = box.getCenter(new THREE.Vector3());
-  const size = box.getSize(new THREE.Vector3());
-
-  // Ajustement exact : on projette les 8 coins de la boîte pour connaître la
-  // distance minimale qui les garde tous dans le cadre (large ou haut).
-  const fov = (camera.fov * Math.PI) / 180;
+  const radius = Math.max(box.getSize(new THREE.Vector3()).length() / 2, 1e-5);
+  const tanV = Math.tan(THREE.MathUtils.degToRad((perspCam?.fov ?? 45) / 2));
   const aspect = camera.aspect || (previewWrap.clientWidth || 1) / (previewWrap.clientHeight || 1);
-  const tanV = Math.tan(fov / 2);
-  const tanH = tanV * aspect;
-  const direction = new THREE.Vector3(0.85, 0.72, 1.15).normalize();
+  const dist = Math.max((radius * 1.12) / Math.min(tanV, tanV * aspect), radius * 1.05);
 
-  // Base orthonormée de la caméra
-  const forward = direction.clone().negate();
-  const right = new THREE.Vector3().crossVectors(forward, new THREE.Vector3(0, 1, 0)).normalize();
-  const up = new THREE.Vector3().crossVectors(right, forward).normalize();
-
-  let dist = 0;
-  const corner = new THREE.Vector3();
-  for (let i = 0; i < 8; i++) {
-    corner.set(
-      i & 1 ? box.max.x : box.min.x,
-      i & 2 ? box.max.y : box.min.y,
-      i & 4 ? box.max.z : box.min.z
-    ).sub(center);
-    const depth = corner.dot(forward);           // composante le long de l'axe caméra
-    // distance nécessaire pour rentrer dans le cadre horizontal / vertical
-    dist = Math.max(dist, Math.abs(corner.dot(right)) / tanH - depth);
-    dist = Math.max(dist, Math.abs(corner.dot(up)) / tanV - depth);
-  }
-  dist *= 1.18;   // marge confortable autour du modèle
-  dist = Math.max(dist, size.length() * 0.2, 1e-5);
-
-  // Vue isométrique type Blender (dessus, légèrement à droite et devant)
-  camera.position.copy(center).addScaledVector(direction, dist);
+  camera.position.copy(center).addScaledVector(dir, dist);
   camera.near = Math.max(dist / 2000, 0.0001);
   camera.far = Math.max(dist * 100, 10);
   camera.updateProjectionMatrix();
-
   controls.target.copy(center);
   controls.minDistance = Math.max(dist / 50, 1e-5);
   controls.maxDistance = Math.max(dist * 50, 1);
   controls.update();
-
+  if (camera.isOrthographicCamera) {
+    viewNav?.setOrthoHeight(2 * dist * tanV);
+    camera.zoom = 1;
+    camera.updateProjectionMatrix();
+  }
   buildHelpers(box);
   renderer.render(scene, camera);
 }
@@ -834,8 +1073,16 @@ function onWindowResize() {
   if (!camera || !renderer) return;
   const width = Math.max(previewWrap.clientWidth, 1);
   const height = Math.max(previewWrap.clientHeight, 1);
-  camera.aspect = width / height;
-  camera.updateProjectionMatrix();
+  // Les DEUX caméras partagent le même cadrage : le ratio doit suivre pour
+  // elles, sinon passer en ortho étirait l'image.
+  if (perspCam) { perspCam.aspect = width / height; perspCam.updateProjectionMatrix(); }
+  if (orthoCam) {
+    const h = Math.max(orthoCam.top - orthoCam.bottom, 1e-6) / 2;
+    orthoCam.top = h; orthoCam.bottom = -h;
+    orthoCam.left = -h * (width / height); orthoCam.right = h * (width / height);
+    orthoCam.updateProjectionMatrix();
+  }
+  viewNav?.resize(width / height);
   renderer.setSize(width, height, false);
   renderer.render(scene, camera);
 }
@@ -844,29 +1091,103 @@ function onWindowResize() {
 // Exports (utilise réellement le moteur Sculta WASM local)
 // ---------------------------------------------------------------------------
 
+const EXPORT_MIME = {
+  glb: 'model/gltf-binary',
+  stl: 'model/stl',
+  step: 'application/step',
+  obj: 'model/obj',
+  '3mf': 'model/3mf',
+  png: 'image/png',
+  svg: 'image/svg+xml',
+  sculta: 'text/plain',
+};
+
+/** Nom de fichier propre à partir du document courant. */
+function baseName() {
+  return String(docName || 'sans-titre').replace(/\.sculta$/i, '').replace(/[^\w.-]+/g, '_') || 'sans-titre';
+}
+
+/** Capture PNG de la VUE 3D courante (caméra, cadrage, éclairage réels). */
+function renderViewPng(size = 2048) {
+  if (!renderer || !scene || !camera) return null;
+  const prevSize = renderer.getSize(new THREE.Vector2());
+  const prevRatio = renderer.getPixelRatio();
+  const prevAspect = camera.isPerspectiveCamera ? camera.aspect : null;
+  try {
+    renderer.setPixelRatio(1);
+    const w = size;
+    const h = Math.round(size * (prevSize.y / Math.max(prevSize.x, 1)));
+    renderer.setSize(w, h, false);
+    if (camera.isPerspectiveCamera) {
+      camera.aspect = w / h;
+      camera.updateProjectionMatrix();
+    } else {
+      const halfH = Math.max(camera.top - camera.bottom, 1e-6) / 2;
+      camera.top = halfH; camera.bottom = -halfH;
+      camera.left = -halfH * (w / h); camera.right = halfH * (w / h);
+      camera.updateProjectionMatrix();
+    }
+    renderer.render(scene, camera);
+    const url = renderer.domElement.toDataURL('image/png');
+    const bin = atob(url.split(',')[1]);
+    const out = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+    return out;
+  } finally {
+    renderer.setPixelRatio(prevRatio);
+    renderer.setSize(prevSize.x, prevSize.y, false);
+    if (prevAspect != null) { camera.aspect = prevAspect; }
+    else {
+      const halfH = Math.max(camera.top - camera.bottom, 1e-6) / 2;
+      camera.top = halfH; camera.bottom = -halfH;
+      camera.left = -halfH * (prevSize.x / Math.max(prevSize.y, 1)); camera.right = halfH * (prevSize.x / Math.max(prevSize.y, 1));
+    }
+    camera.updateProjectionMatrix();
+    renderer.render(scene, camera);
+  }
+}
+
+/**
+ * Exporte la scène. `format` : glb | stl | step | obj | 3mf | svg | png-view |
+ * png-quad | sculta (code source seulement).
+ */
 async function exportFormat(format) {
-  if (!session || !currentMesh) {
+  const code = codeEditor.value;
+  if (format === 'sculta') {
+    const name = `${baseName()}.sculta`;
+    downloadBlob(code, name, EXPORT_MIME.sculta);
+    savedCode = code;
+    docDirty(false);
+    setStatus('ready', `Enregistré : ${name}`);
+    return;
+  }
+  if (!currentMesh || !session) {
     showError('Aucune scène à exporter : exécutez d\'abord du code.');
     return;
   }
   setBusy(true);
   try {
-    const ext = format.replace(/^\./, '').toLowerCase();
-    const mime = {
-      glb: 'model/gltf-binary',
-      stl: 'model/stl',
-      step: 'application/step',
-      png: 'image/png',
-    }[ext] || 'application/octet-stream';
-
-    // Export de TOUTES les pièces (scène), pas seulement de la dernière
-    const bytes = ext === 'png'
-      ? session.exportScenePngBytes(1024, 'quad')
-      : session.exportSceneBytes(ext);
-
-    const filename = `sculta-model-${Date.now()}.${ext}`;
-    downloadBlob(bytes, filename, mime);
-    setStatus('ready', `Exporté: ${filename}`);
+    let out;
+    let ext = format;
+    let filename;
+    if (format === 'png-view') {
+      out = renderViewPng(2048);
+      if (!out) throw new Error('Rendu de la vue indisponible');
+      ext = 'png';
+      filename = `${baseName()}-vue.png`;
+    } else if (format === 'png' || format === 'png-quad') {
+      out = session.exportScenePngBytes(1024, 'quad');
+      ext = 'png';
+      filename = `${baseName()}-studio.png`;
+    } else if (format === 'svg') {
+      out = session.exportSceneSvg();
+      filename = `${baseName()}-plan.svg`;
+    } else {
+      out = session.exportSceneBytes(ext);
+      filename = `${baseName()}.${ext}`;
+    }
+    downloadBlob(out, filename, EXPORT_MIME[ext] || 'application/octet-stream');
+    setStatus('ready', `Exporté : ${filename}`);
   } catch (err) {
     showError(`Export ${format} échoué: ${err.message}`);
   } finally {
@@ -875,30 +1196,203 @@ async function exportFormat(format) {
 }
 
 // ---------------------------------------------------------------------------
-// Transactions
+// Sauvegarde automatique du brouillon (localStorage)
+//
+// Le code est gardé en continu : fermer l'onglet ou recharger la page ne perd
+// plus le travail. C'est un BROUILLON — le fichier officiel reste `.sculta`.
 // ---------------------------------------------------------------------------
 
-async function undo() {
-  // On privilégie l'historique de l'éditeur (création, suppression, réglages) :
-  // c'est ce que l'utilisateur voit, et le code redevient celui d'avant.
-  // La transaction moteur ne sert que de repli s'il n'y a rien à remonter.
-  if (await restorePreviousState()) return;
+const DRAFT_KEY = 'sculta.draft.v1';
+
+let autosaveTimer = null;
+
+function autosaveNow(immediate = false) {
+  clearTimeout(autosaveTimer);
+  const write = () => {
+    try {
+      if (codeEditor.value.trim()) {
+        localStorage.setItem(DRAFT_KEY, JSON.stringify({
+          code: codeEditor.value, docName, unit, dialect, t: Date.now(),
+        }));
+      } else {
+        localStorage.removeItem(DRAFT_KEY);
+      }
+    } catch (_) { /* stockage plein ou indisponible : on n'insiste pas */ }
+  };
+  if (immediate) write(); else autosaveTimer = setTimeout(write, 500);
+}
+
+function readDraft() {
+  try { return JSON.parse(localStorage.getItem(DRAFT_KEY) || 'null'); } catch (_) { return null; }
+}
+
+function restoreDraft() {
+  const d = readDraft();
+  if (!d || typeof d.code !== 'string' || !d.code.trim()) return false;
+  codeEditor.value = d.code;
+  if (d.docName) docName = d.docName;
+  if (d.unit && unitSelect && [...unitSelect.options].some((o) => o.value === d.unit)) {
+    unit = d.unit; unitSelect.value = d.unit;
+  }
+  if (d.dialect && dialectSelect) { dialect = d.dialect; dialectSelect.value = d.dialect; }
+  appliedCode = d.code;
+  history?.reset();
+  markDirty();
+  return true;
+}
+
+// ---------------------------------------------------------------------------
+// Fichiers : Ouvrir / Enregistrer (.sculta), importer un maillage, glisser-déposer
+// ---------------------------------------------------------------------------
+
+function docDirty(dirty) {
+  if (!brandFile) return;
+  const mark = dirty ? ' •' : '';
+  brandFile.textContent = `${docName}${mark} · ${dialect === 'pipe' ? 'Sculta-Pipe' : 'Sculta-DSL'} · WASM`;
+  document.title = `${dirty ? '• ' : ''}${docName} — Sculta Studio`;
+}
+
+/** Marque le document modifié si le code diffère du dernier état enregistré. */
+function markDirty() {
+  docDirty(codeEditor.value !== savedCode);
+}
+
+/** Charge du code dans l'éditeur, réinitialise l'historique, exécute. */
+/** Devine le dialecte d'un code ; renvoie null si aucune certitude. */
+function detectDialect(code) {
+  const lines = String(code || '').split('\n')
+    .map((l) => l.trim())
+    .filter((l) => l && !l.startsWith('#'));
+  if (!lines.length) return null;
+  if (lines.some((l) => /^[A-Za-z_]\w*\s*=(?!=)/.test(l))) return 'pipe';
+  if (lines.some((l) => /^(new|mov|rot|scl|bev|sub|add|int|shl|ext|ins|subdiv|z0|mir|del|ckpt|rb|undo)(\s|$)/.test(l))) return 'compact';
+  return null;
+}
+
+async function loadCodeDocument(code, name) {
+  docName = name || 'sans-titre';
+  codeEditor.value = code;
+  appliedCode = '';
+  history?.reset();
+  if (inspector) inspector.setSource(code, { keepHistory: false });
+  // Le dialecte se déduit du contenu (dans les deux sens) : une affectation
+  // « nom = … » ⇒ Sculta-Pipe ; sinon une instruction du DSL compact
+  // (« new a box 10 10 10 », « mov a 5 0 0 ») ⇒ compact.
+  const detected = detectDialect(code);
+  if (detected && dialectSelect) { dialect = detected; dialectSelect.value = detected; }
+  savedCode = code;
+  docDirty(false);
+  if (code.trim()) await runCode();
+  else { refreshOutliner(); setStatus('ready', `Fichier ouvert : ${docName}`); }
+}
+
+async function openScultaFile(file) {
+  if (!file) return;
+  try {
+    const text = await file.text();
+    await loadCodeDocument(text, file.name);
+    setStatus('ready', `Ouvert : ${file.name}`);
+  } catch (err) {
+    showError(`Ouverture impossible : ${err.message}`);
+  }
+}
+
+async function saveScultaFile() {
+  if (docName === 'sans-titre' && codeEditor.value.trim()) {
+    const answer = await promptInline('Nom du fichier', 'ma-piece', 'Enregistrer');
+    if (answer === null) return;
+    docName = `${answer.replace(/\.sculta$/i, '').replace(/[^\w.-]+/g, '_') || 'sans-titre'}.sculta`;
+  }
+  const name = `${baseName()}.sculta`;
+  downloadBlob(codeEditor.value, name, EXPORT_MIME.sculta);
+  savedCode = codeEditor.value;
+  docDirty(false);
+  setStatus('ready', `Enregistré : ${name}`);
+}
+
+/** Petite boîte de dialogue non bloquante (nom de fichier…). */
+function promptInline(title, initial, okLabel = 'OK') {
+  return new Promise((resolve) => {
+    const dlg = document.createElement('dialog');
+    dlg.className = 'modal';
+    dlg.innerHTML = `<div class="modal-backdrop"></div>
+      <form class="modal-panel prompt-panel" method="dialog">
+        <div class="modal-header"><h3></h3></div>
+        <div class="modal-content"><label class="prompt-label">
+          <span class="prompt-caption"></span>
+          <input type="text" class="prompt-input" spellcheck="false" /></label></div>
+        <div class="modal-footer">
+          <button type="submit" class="btn btn-primary" value="ok"></button>
+          <button type="button" class="btn" data-cancel>Annuler</button>
+        </div>
+      </form>`;
+    dlg.querySelector('h3').textContent = title;
+    dlg.querySelector('.prompt-caption').textContent = `${title} :`;
+    const input = dlg.querySelector('.prompt-input');
+    input.value = initial || '';
+    dlg.querySelector('button[value="ok"]').textContent = okLabel;
+    let done = false;
+    const finish = (v) => { if (done) return; done = true; dlg.close(); dlg.remove(); resolve(v); };
+    dlg.querySelector('form').addEventListener('submit', (e) => { e.preventDefault(); finish(input.value.trim() || initial); });
+    dlg.querySelector('[data-cancel]').addEventListener('click', () => finish(null));
+    dlg.addEventListener('cancel', (e) => { e.preventDefault(); finish(null); });
+    document.body.appendChild(dlg);
+    dlg.showModal();
+    input.focus(); input.select();
+  });
+}
+
+/** Importe GLB / OBJ / STL dans les assets du moteur et ajoute la ligne `load`. */
+async function importMeshFile(file) {
+  if (!file || !engine) return;
   setBusy(true);
   try {
-    if (!session || !currentMesh) {
-      showError('Rien à annuler : la scène est vide.');
-      return;
-    }
-    const res = session.tx('undo');
-    showOutput(res);
-    try { await loadPreviewFromSession(); } catch (_) { clearPreviewMesh(); showEmptyOverlay(); }
-    setStatus('ready', 'Annulé (dernière transaction du moteur)');
+    const name = file.name.replace(/[^\w.-]+/g, '_');
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    assets.set(name, bytes);
+    if (session) session.insertAsset(name, bytes);
+    // Nouvelle pièce : identifiant unique + ligne `load("nom")`.
+    const partName = uniqueName(codeEditor.value, name.replace(/\.[^.]+$/, ''));
+    // Pas de `mat(...)` ici : il écraserait les matériaux d'origine du maillage
+    // (42 couleurs sur le kart) par une teinte unique. Le maillage garde ses
+    // couleurs ; on peut toujours ajouter un `mat(...)` à la main ensuite.
+    const line = `${partName} = load("${name}")`;
+    const code = codeEditor.value.trim() ? `${codeEditor.value.replace(/\s+$/, '')}\n\n${line}\n` : `${line}\n`;
+    codeEditor.value = code;
+    await runCode();
+    inspector?.selectPart(partName, { highlightOnly: true, fromMenu: true });
+    setStatus('ready', `Maillage importé : ${name} → pièce « ${partName} »`);
   } catch (err) {
-    showError(`Annulation échouée: ${err.message}`);
+    showError(`Import impossible : ${err.message}`);
   } finally {
     setBusy(false);
   }
 }
+
+// ---------------------------------------------------------------------------
+// Contrôle (lint d'assemblage)
+// ---------------------------------------------------------------------------
+
+/** Analyse la scène dans la session courante et rafraîchit le panneau. */
+async function runLintOnce() {
+  if (!session || !currentMesh) return null;
+  try {
+    const report = session.lint();
+    if (outputSummary && lintView && !lintView.hidden) {
+      outputSummary.textContent = report.clean
+        ? 'Assemblage cohérent'
+        : `${report.findings.length} avis · ${report.contacts.length} contact(s)`;
+    }
+    return report;
+  } catch (err) {
+    console.warn('Lint indisponible :', err.message);
+    return null;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Session
+// ---------------------------------------------------------------------------
 
 async function resetSession() {
   if (!engine) return;
@@ -908,13 +1402,25 @@ async function resetSession() {
     if (session) session.free();
     session = engine.createSession();
     session.setUnit(unit);
+    // Session neuve : les maillages importés doivent y être réenregistrés.
+    for (const [name, bytes] of assets) { try { session.insertAsset(name, bytes); } catch (_) {} }
     codeEditor.value = '';
-    if (outputJson) outputJson.textContent = '{} // Session réinitialisée';
+    if (outputJson) outputJson.textContent = '{} — session réinitialisée';
+    // La sélection ne doit pas survivre à la disparition du modèle.
+    inspector?.deselect();
     clearPreviewMesh();
     showEmptyOverlay();
     if (helpersGroup) buildHelpers(new THREE.Box3(new THREE.Vector3(-1, 0, -1), new THREE.Vector3(1, 1, 1)));
     if (statusRev) statusRev.textContent = 'Révision: —';
     if (statusElapsed) statusElapsed.textContent = 'Temps: — ms';
+    docName = 'sans-titre';
+    savedCode = '';
+    docDirty(false);
+    history?.reset();
+    updateHistoryButtons();
+    refreshOutliner();
+    lastObsParts = [];
+    lintPanel?.invalidate();
     setStatus('ready', 'Session réinitialisée');
   } catch (err) {
     showError(`Reset échoué: ${err.message}`);
@@ -937,10 +1443,12 @@ function renderExamples() {
       <span class="ex-title">${ex.title}</span>
       <span class="ex-desc">${ex.desc}</span>
     `;
+    btn.title = 'Insérer cet exemple dans l’éditeur';
     btn.addEventListener('click', () => {
       codeEditor.value = ex.code;
       codeEditor.focus();
       updateSelectionHint();
+      docDirty(true);
     });
     exampleGrid.appendChild(btn);
   });
@@ -996,25 +1504,175 @@ async function loadSpecTopics() {
 
 // Active/désactive les actions qui exigent une scène existante.
 function captureOriginalTitles() {
-  for (const btn of [btnExportGlb, btnExportStl, btnExportStep, btnExportPng, btnUndo, btnFit, btnOrbit, btnWireframe]) {
-    if (btn && btn.title && !ORIGINAL_TITLES.has(btn)) ORIGINAL_TITLES.set(btn, btn.title);
+  const sceneBtns = [btnExport, btnFit, btnOrbit, btnWireframe];
+  for (const b of sceneBtns) {
+    if (b && b.title && !ORIGINAL_TITLES.has(b)) ORIGINAL_TITLES.set(b, b.title);
   }
+  exportMenu?.querySelectorAll('.dropdown-item[data-export]').forEach((b) => {
+    if (!b.dataset.origTitle) b.dataset.origTitle = b.title || '';
+  });
 }
 
 function updateActionStates() {
   const hasScene = !!currentMesh;
-  for (const btn of [btnExportGlb, btnExportStl, btnExportStep, btnExportPng, btnUndo, btnFit]) {
+  const hint = 'Exécutez du code pour activer cette action';
+  for (const btn of [btnExport, btnFit]) {
     if (!btn) continue;
     btn.disabled = !hasScene;
     btn.setAttribute('aria-disabled', String(!hasScene));
-  }
-  if (btnOrbit) btnOrbit.disabled = !hasScene;
-  if (btnWireframe) btnWireframe.disabled = !hasScene;
-  const hint = 'Exécutez du code pour activer cette action';
-  for (const btn of [btnExportGlb, btnExportStl, btnExportStep, btnExportPng, btnUndo, btnFit, btnOrbit, btnWireframe]) {
-    if (!btn) continue;
     btn.title = hasScene ? (ORIGINAL_TITLES.get(btn) || btn.title) : hint;
   }
+  for (const btn of [btnOrbit, btnWireframe]) {
+    if (!btn) continue;
+    btn.disabled = !hasScene;
+    btn.title = hasScene ? (ORIGINAL_TITLES.get(btn) || btn.title) : hint;
+  }
+  // Le menu d'export ne doit jamais s'ouvrir sans modèle.
+  if (!hasScene && exportMenu && !exportMenu.hidden) closeExportMenu();
+}
+
+// ---------------------------------------------------------------------------
+// Menus, aide, raccourcis
+// ---------------------------------------------------------------------------
+
+function closeExportMenu() {
+  if (exportMenu) exportMenu.hidden = true;
+  btnExport?.setAttribute('aria-expanded', 'false');
+}
+
+function toggleExportMenu() {
+  if (!exportMenu) return;
+  const open = exportMenu.hidden;
+  if (open && !currentMesh) { showError('Exécutez d’abord du code : rien à exporter.'); return; }
+  exportMenu.hidden = !open;
+  btnExport?.setAttribute('aria-expanded', String(open));
+  if (open) {
+    // Ancré sous le bouton, sans jamais déborder par la droite de la fenêtre.
+    const r = btnExport.getBoundingClientRect();
+    const w = exportMenu.offsetWidth || 262;
+    const left = Math.max(8, Math.min(r.left, window.innerWidth - w - 8));
+    exportMenu.style.left = `${left}px`;
+    exportMenu.style.top = `${r.bottom + 6}px`;
+    const off = (e) => {
+      if (exportMenu.contains(e.target) || btnExport?.contains(e.target)) return;
+      closeExportMenu();
+      document.removeEventListener('pointerdown', off, true);
+    };
+    setTimeout(() => document.addEventListener('pointerdown', off, true), 0);
+  }
+}
+
+const HELP_GROUPS = [
+  ['Vues', [
+    ['1 / 3 / 7 · pavé num.', 'Face / Côté / Dessus'],
+    ['Maj ou Ctrl + 1/3/7', 'Vue opposée'],
+    ['5', 'Perspective ⇄ Orthographique'],
+    ['Clic sur les bulles X Y Z', 'Vue alignée'],
+    ['· (point) ou ,', 'Cadrer la sélection'],
+    ['Origine (Home)', 'Cadrer tout le modèle'],
+    ['Clic droit / molette', 'Tourner la vue / zoomer'],
+    ['Maj + clic droit, ou Ctrl + glisser', 'Déplacer la vue (pan)'],
+  ]],
+  ['Objets', [
+    ['G / R / S', 'Déplacer / Tourner / Redimensionner'],
+    ['X / Y / Z pendant un geste', 'Verrouiller un axe'],
+    ['Maj + glisser (poignée)', 'Plan libre'],
+    ['Alt + glisser (rotation / échelle)', 'Pas de 15° / 0,1'],
+    ['Échap', 'Annuler le geste'],
+    ['Maj + D', 'Dupliquer la sélection'],
+    ['Suppr / Retour arrière', 'Supprimer la sélection'],
+    ['F2 ou double-clic sur le nom', 'Renommer'],
+    ['Clic dans la vue 3D', 'Sélectionner une pièce'],
+  ]],
+  ['Historique & fichiers', [
+    ['Ctrl + Z · Ctrl + Maj + Z · Ctrl + Y', 'Annuler · Rétablir'],
+    ['Ctrl + Entrée', 'Exécuter le code'],
+    ['Ctrl + S', 'Enregistrer (.sculta)'],
+    ['Ctrl + O', 'Ouvrir un fichier'],
+    ['Glisser-déposer', 'Fichier .sculta ou maillage'],
+    ['?', 'Cette aide'],
+  ]],
+];
+
+function buildHelp() {
+  const grid = $('help-grid');
+  if (!grid) return;
+  grid.innerHTML = '';
+  for (const [title, rows] of HELP_GROUPS) {
+    const g = document.createElement('div');
+    g.className = 'help-group';
+    const h = document.createElement('h4');
+    h.textContent = title;
+    g.appendChild(h);
+    for (const [keys, what] of rows) {
+      const r = document.createElement('div');
+      r.className = 'help-row';
+      const k = document.createElement('kbd');
+      k.textContent = keys;
+      const w = document.createElement('span');
+      w.textContent = what;
+      r.append(w, k);
+      g.appendChild(r);
+    }
+    grid.appendChild(g);
+  }
+}
+
+function openHelpModal() {
+  const dlg = $('modal-help');
+  if (!dlg) return;
+  buildHelp();
+  dlg.showModal();
+}
+
+function closeHelpModal() { $('modal-help')?.close(); }
+
+/** Toutes les commandes clavier de l'application, sauf pendant une saisie. */
+function bindShortcuts() {
+  document.addEventListener('keydown', (e) => {
+    if (e.defaultPrevented) return;
+    const t = e.target;
+    const tag = t?.tagName || '';
+    const inField = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || t?.isContentEditable;
+    const mod = e.ctrlKey || e.metaKey;
+    const openDialog = document.querySelector('dialog[open]');
+    if (e.key === 'Escape' && exportMenu && !exportMenu.hidden) { closeExportMenu(); return; }
+
+    // --- modificateur Ctrl/Cmd (agit aussi dans les champs si c'est global)
+    if (mod && !e.altKey) {
+      const k = e.key.toLowerCase();
+      if (k === 'enter') { e.preventDefault(); runCode(); return; }
+      if (k === 's') { e.preventDefault(); saveScultaFile(); return; }
+      if (k === 'o') { e.preventDefault(); fileOpen?.click(); return; }
+      if (openDialog) return;
+      if (k === 'z' && !inField) { e.preventDefault(); e.shiftKey ? redo() : undo(); return; }
+      if (k === 'y' && !inField) { e.preventDefault(); redo(); return; }
+      return;
+    }
+    if (openDialog || inField) return;
+
+    // --- sans modificateur
+    const isDot = e.code === 'Period' || e.code === 'NumpadDecimal' || e.key === '.';
+    const isComma = e.code === 'Comma' || e.key === ',';
+    if (isDot && !e.shiftKey) { e.preventDefault(); frameSelection(); return; }
+    if (isComma) { e.preventDefault(); fitCameraToMesh(); return; }
+    if (e.key === '?') { e.preventDefault(); openHelpModal(); return; }
+    if (e.key === 'F2') { e.preventDefault(); startRenameSelected(); return; }
+    if (e.key.toLowerCase() === 'd' && e.shiftKey) { e.preventDefault(); sceneUI?.duplicateSelected(); return; }
+    if (e.key === 'Tab') {
+      // Tab bascule le mode de transformation comme dans Blender ? Non :
+      // Tab garde son rôle d'accessibilité ; on ne l'intercepte pas.
+      return;
+    }
+  });
+}
+
+/** Renommage au clavier (F2) : réutilise le champ du panneau Inspecteur. */
+function startRenameSelected() {
+  const name = inspector?.getSelected();
+  if (!name) return;
+  const title = $('inspector-name');
+  title?.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
 }
 
 function bindEvents() {
@@ -1025,38 +1683,56 @@ function bindEvents() {
       runCode();
     }
   });
+  codeEditor.addEventListener('input', () => { docDirty(true); autosaveNow(); });
 
   btnClear.addEventListener('click', () => {
     codeEditor.value = '';
     codeEditor.focus();
+    docDirty(true);
   });
 
-  btnExportGlb.addEventListener('click', () => exportFormat('glb'));
-  btnExportStl.addEventListener('click', () => exportFormat('stl'));
-  btnExportStep.addEventListener('click', () => exportFormat('step'));
-  btnExportPng.addEventListener('click', () => exportFormat('png'));
+  // --- Fichier
+  btnOpen?.addEventListener('click', () => fileOpen?.click());
+  btnSave?.addEventListener('click', saveScultaFile);
+  fileOpen?.addEventListener('change', async () => {
+    const f = fileOpen.files?.[0];
+    fileOpen.value = '';
+    if (f) await openScultaFile(f);
+  });
+  fileImport?.addEventListener('change', async () => {
+    const f = fileImport.files?.[0];
+    fileImport.value = '';
+    if (f) await importMeshFile(f);
+  });
 
+  // --- Menu Exporter
+  btnExport?.addEventListener('click', (e) => { e.stopPropagation(); toggleExportMenu(); });
+  exportMenu?.addEventListener('click', async (e) => {
+    const item = e.target.closest('.dropdown-item');
+    if (!item) return;
+    closeExportMenu();
+    if (item.dataset.import) { fileImport?.click(); return; }
+    const fmt = item.dataset.export;
+    if (fmt) await exportFormat(fmt);
+  });
+
+  // --- Historique
   btnUndo.addEventListener('click', undo);
-  // Ctrl+Z / Cmd+Z : annulation globale
-  window.addEventListener('keydown', (e) => {
-    const inField = ['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement?.tagName);
-    const naturalUndo = inField && !e.altKey;
-    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z' && !naturalUndo) {
-      e.preventDefault();
-      undo();
-    }
-  });
+  btnRedo?.addEventListener('click', redo);
   btnReset.addEventListener('click', resetSession);
 
+  // --- Dialecte
+  dialectSelect?.addEventListener('change', () => {
+    dialect = dialectSelect.value === 'compact' ? 'compact' : 'pipe';
+    docDirty(true);
+    setStatus('ready', `Langage : ${dialect === 'compact' ? 'Sculta-DSL (compact)' : 'Sculta-Pipe'}`);
+    if (codeEditor.value.trim()) runCode();
+  });
+
+  // --- Unité
   unitSelect.addEventListener('change', (e) => {
     unit = e.target.value;
-    // Les NOMBRES du code ne changent pas : ils sont maintenant lus dans la
-    // nouvelle unité, donc la géométrie réelle change d'échelle. Ne pas
-    // réévaluer laisserait la 3D et le code en désaccord — le geste suivant
-    // partirait d'une base fausse. Une ligne `units("…")` dans le source reste
-    // prioritaire sur ce sélecteur (c'est le moteur qui la lit).
     if (codeEditor.value.trim()) {
-      // Chemin rapide d'édition : même code, nouvelle unité, cadrage conservé.
       applyLiveEdit(codeEditor.value, { keepCamera: true, remember: false })
         .then((obs) => { if (obs) showOutput(buildObservationText(obs, unit)); })
         .catch(() => {});
@@ -1067,6 +1743,7 @@ function bindEvents() {
     setStatus('ready', `Unité du modèle : ${unit}`);
   });
 
+  // --- Vue
   btnOrbit.addEventListener('click', () => {
     orbitOn = !orbitOn;
     btnOrbit.classList.toggle('active', orbitOn);
@@ -1082,31 +1759,92 @@ function bindEvents() {
   });
   btnFit.addEventListener('click', fitCameraToMesh);
 
-  // Éclairage : le bouton bascule la popover, l'état visuel du bouton suit.
+  // --- Éclairage
   const btnLight = $('btn-light');
   btnLight?.addEventListener('click', () => lightPanel.toggle());
-  // Si l'utilisateur ferme au clic extérieur, le bouton doit se désactiver.
   $('light-panel')?.addEventListener('pointerdown', (e) => e.stopPropagation());
+
+  // --- Console : onglets Sortie / Contrôle
+  tabOut?.addEventListener('click', () => setConsoleTab('out'));
+  tabLint?.addEventListener('click', () => setConsoleTab('lint'));
+  btnRunLint?.addEventListener('click', () => {
+    setConsoleTab('lint');
+    lintPanel?.refresh(true);
+  });
+  btnCopyOutput?.addEventListener('click', async () => {
+    const text = lintView && !lintView.hidden ? lintView.innerText : outputJson?.textContent || '';
+    try {
+      await navigator.clipboard.writeText(text);
+      setStatus('ready', 'Sortie copiée dans le presse-papiers');
+    } catch (_) {
+      setStatus('error', 'Copie impossible (presse-papiers refusé)');
+    }
+  });
+
+  // --- Redimensionnement, ResizeObserver
   window.addEventListener('resize', () => { onWindowResize(); resizers?.syncForViewport(); });
-  // Le canvas change de taille quand l'inspecteur s'ouvre/se ferme : sans ça
-  // la caméra garde l'ancien ratio et le modèle apparaît étiré ou rogné.
   if (typeof ResizeObserver !== 'undefined') {
     new ResizeObserver(() => onWindowResize()).observe(previewWrap);
   }
 
+  // --- Modales
   btnSpec.addEventListener('click', openSpecModal);
   $('btn-close-spec').addEventListener('click', () => modalSpec.close());
   $('btn-spec-close').addEventListener('click', () => modalSpec.close());
   $('modal-spec-backdrop').addEventListener('click', () => modalSpec.close());
   $('spec-dialect').addEventListener('change', refreshSpec);
   $('btn-spec-refresh').addEventListener('click', refreshSpec);
-
+  $('btn-spec-insert')?.addEventListener('click', () => {
+    // Insère le texte de spécification affiché (ou la signature d'une
+    // primitive) en commentaire à la fin de l'éditeur : le bouton promettait
+    // « Insérer un exemple » mais ne faisait rien.
+    const sample = 'exemple = box(30, 30, 30, z0=0)\n  | mat("exemple_mat", color=(0.55, 0.68, 0.85), roughness=0.4)';
+    const cur = codeEditor.value.replace(/\s+$/, '');
+    codeEditor.value = cur ? `${cur}\n\n${sample}\n` : `${sample}\n`;
+    codeEditor.focus();
+    docDirty(true);
+    modalSpec.close();
+    setStatus('ready', 'Exemple inséré dans l’éditeur');
+  });
   $('btn-spec-topic').addEventListener('click', () => {
     loadSpecTopics();
     modalTopic.showModal();
   });
   $('btn-close-topic').addEventListener('click', () => modalTopic.close());
   $('modal-topic-backdrop').addEventListener('click', () => modalTopic.close());
+
+  // --- Aide
+  $('btn-help')?.addEventListener('click', openHelpModal);
+  $('btn-close-help')?.addEventListener('click', closeHelpModal);
+  $('btn-help-close')?.addEventListener('click', closeHelpModal);
+  $('modal-help-backdrop')?.addEventListener('click', closeHelpModal);
+
+  // --- Glisser-déposer de fichiers
+  let dragDepth = 0;
+  window.addEventListener('dragenter', (e) => {
+    if (!e.dataTransfer?.types?.includes('Files')) return;
+    dragDepth++;
+    if (dropVeil) dropVeil.hidden = false;
+  });
+  window.addEventListener('dragleave', (e) => {
+    if (!e.dataTransfer?.types?.includes('Files')) return;
+    dragDepth = Math.max(0, dragDepth - 1);
+    if (dragDepth === 0 && dropVeil) dropVeil.hidden = true;
+  });
+  window.addEventListener('dragover', (e) => { if (e.dataTransfer?.types?.includes('Files')) e.preventDefault(); });
+  window.addEventListener('drop', async (e) => {
+    if (!e.dataTransfer?.files?.length) return;
+    e.preventDefault();
+    dragDepth = 0;
+    if (dropVeil) dropVeil.hidden = true;
+    const file = e.dataTransfer.files[0];
+    const lower = file.name.toLowerCase();
+    if (lower.endsWith('.sculta') || lower.endsWith('.txt')) await openScultaFile(file);
+    else if (/\.(glb|obj|stl)$/.test(lower)) await importMeshFile(file);
+    else setStatus('error', `Format non reconnu : ${file.name} (.sculta, .glb, .obj, .stl)`);
+  });
+
+  bindShortcuts();
 }
 
 // ---------------------------------------------------------------------------
@@ -1114,6 +1852,14 @@ function bindEvents() {
 // ---------------------------------------------------------------------------
 
 async function main() {
+  // Historique global (un seul pour tout : réglages, gizmo, structure, code).
+  // Créé EN PREMIER : la toute première exécution doit déjà être annulable.
+  history = createHistory({
+    limit: 80,
+    burstMs: 700,
+    getCurrent: () => ({ code: appliedCode, view: captureView() }),
+    onChange: () => updateHistoryButtons(),
+  });
   // L'éclairage est créé AVANT la scène : initThree() lui demande de
   // s'y brancher. Ses réglages sont mémorisés et appliqués dès le départ.
   lightRig = createLightRig({
@@ -1138,6 +1884,7 @@ async function main() {
     getMesh: () => currentMesh,
     codeEditor,
     onApply: (code, opts) => applyLiveEdit(code, opts),
+    onUndo: () => undo(),
   });
 
   sceneUI = createSceneUI({
@@ -1164,9 +1911,7 @@ async function main() {
   sceneUI.setListParts(() => inspector.getParts().map((p) => p.name));
   sceneUI.setNodeSize((name) => {
     const box = new THREE.Box3();
-    currentMesh?.traverse((c) => {
-      if (c.isMesh && c.name === name) box.expandByObject(c);
-    });
+    for (const c of meshNodesOf(name)) box.expandByObject(c);
     if (box.isEmpty()) return { x: 100, y: 100, z: 100 };
     const s = box.getSize(new THREE.Vector3());
     return { x: inModelUnits(s.x), y: inModelUnits(s.y), z: inModelUnits(s.z) };
@@ -1178,8 +1923,53 @@ async function main() {
   });
 
   sceneUI.setFocusPart((name) => inspector.focusPart(name));
-  // Les poignées doivent apparaître/disparaître avec la sélection.
-  inspector.setOnSelectionChange(() => gizmo?.sync());
+
+  // --- Navigation « à la Blender » : vues alignées, ortho, gizmo d'orientation
+  let navControls = controls;   // OrbitControls, rattaché à la caméra ACTIVE
+  viewNav = createViewNav({
+    wrap: previewWrap,
+    controls: navControls,
+    persp: perspCam,
+    ortho: orthoCam,
+    getCamera: () => camera,
+    setCamera: (next) => {
+      camera = next;
+      navControls.object = next;   // OrbitControls suit la caméra active
+    },
+    onFrameSelected: () => frameSelection(),
+    onFrameAll: () => fitCameraToMesh(),
+    status: (kind, text) => setStatus(kind === 'error' ? 'error' : 'ready', text),
+  });
+
+  // --- Interface de la colonne droite : Scène (outliner), Réglages, Console
+  outliner = createOutliner({
+    listEl: outlinerList,
+    countEl: outlinerCount,
+    filterEl: outlinerFilter,
+    getNames: () => {
+      if (currentMesh && lastObsParts.length) return lastObsParts;
+      return inspector.getParts().map((p) => p.name);
+    },
+    getColor: (name) => partMaterialColor(name),
+    getSelected: () => inspector.getSelected(),
+    onSelect: (name) => inspector.selectPart(name, { highlightOnly: true }),
+    onFocus: (name) => { inspector.selectPart(name, { highlightOnly: true }); frameSelection(); },
+  });
+  lintPanel = createLintPanel({
+    viewEl: lintView,
+    getCode: () => appliedCode,
+    runLint: () => runLintOnce(),
+    onSelect: (name) => inspector.selectPart(name, { highlightOnly: true }),
+  });
+
+  // La sélection change → poignées, outliner, panneau.
+  inspector.setOnSelectionChange(() => {
+    gizmo?.sync();
+    refreshOutliner();
+  });
+
+  // Suppression / création / duplication : l'outliner et le lint suivent.
+  sceneUI.setListParts(() => inspector.getParts().map((p) => p.name));
 
   // Poignées de transformation (déplacer / tourner / redimensionner)
   gizmo = createGizmo({
@@ -1194,21 +1984,15 @@ async function main() {
       const part = inspector.getParts().find((p) => p.name === name);
       return part ? { name, part } : null;
     },
-    getPartNodes: (name) => {
-      const out = [];
-      currentMesh?.traverse((c) => {
-        if (!c.isMesh) return;
-        const n = c.name || '';
-        if (n === name || n.startsWith(name + '.') || n.startsWith(name + '_mesh')) out.push(c);
-      });
-      return out;
-    },
+    getPartNodes: (name) => meshNodesOf(name),
     getCode: () => codeEditor.value,
     codeEditor,
     getUnit: () => unit,
     // Le gizmo écrit dans l'éditeur : l'inspecteur se resynchronise à partir
     // du code, et l'historique mémorise l'état d'AVANT le glissement.
     onCodeChange: (code) => inspector.setSource(code, { keepHistory: true }),
+    // `code` = code d'AVANT le geste (passé par le gizmo au relâchement) :
+    // une seule étape d'historique pour tout le glissement.
     rememberBefore: (code) => rememberState(code),
     onLiveRefresh: (code) => {
       // Pendant le glissement, l'éditeur contient encore l'état de départ : on
@@ -1224,24 +2008,40 @@ async function main() {
     status: (kind, text) => setStatus(kind === 'error' ? 'error' : 'ready', text),
   });
   // Les mutations de structure (création, suppression, modificateurs)
-  // alimentent le même historique que les réglages.
-  sceneUI.setBeforeMutate((previousCode) => rememberState(previousCode));
+  // alimentent le même historique que les réglages. Le gizmo a déjà mémorisé
+  // son état d'avant-geste : on ne double pas l'étape.
+  sceneUI.setBeforeMutate((previousCode) => {
+    if (gizmo?.isDragging?.()) return;
+    rememberState(previousCode);
+  });
   inspector.setSceneUI(sceneUI);
   renderExamples();
   // Panneau d'éclairage : construit avant les écouteurs, qui le manipulent.
   lightPanel = createLightPanel($('light-panel'), lightRig);
   bindEvents();
+  viewNav.bind();
+  outliner.bind();
+  lintPanel.bind();
   captureOriginalTitles();
   updateActionStates();
+  updateHistoryButtons();
+  docDirty(false);
 
   resizers = createResizers({ onResize: () => onWindowResize() });
   resizers.bind();
   resizers.syncForViewport();
 
   await initEngine();
-  // Le code d'exemple éventuellement pré-rempli doit être inspectable
+  // Brouillon de la session précédente : on le remet dans l'éditeur et, s'il
+  // y en a un, on le réexécute pour retrouver la scène telle qu'elle était.
+  const hadDraft = restoreDraft();
   inspector?.setSource(codeEditor.value);
   sceneUI?.bind();
+  refreshOutliner();
+  if (hadDraft && codeEditor.value.trim() && engine) {
+    await runCode();
+    setStatus('ready', `Brouillon restauré : ${docName}`);
+  }
 }
 
 main().catch((err) => {
@@ -1249,7 +2049,8 @@ main().catch((err) => {
   showError(`Erreur d'initialisation: ${err.message}`);
 });
 
-// Nettoyage à la fermeture
+// Nettoyage à la fermeture + sauvegarde automatique du brouillon
 window.addEventListener('beforeunload', () => {
   if (session) session.free();
+  autosaveNow(true);
 });
