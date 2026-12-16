@@ -68,6 +68,27 @@ la modification est un **remplacement chirurgical et réversible** du texte,
 jamais une réécriture aveugle. La preview se met à jour en temps réel
 (en conservant le cadrage pendant le glissement d'un curseur).
 
+**Carte « Transformation » universelle.** Toute pièce sélectionnée — y compris
+un maillage importé (`kart_01 = load("kart-01.glb")`) — expose en tête
+d'inspecteur sa **position, rotation et échelle absolues** (9 champs). Les
+modifications sont écrites comme le fait le gizmo (delta autour du centre réel
+de la pièce), donc sans saut ni dérive : poser `Position X = 50` sur un
+`load(...)` ajoute `| move(50, 0, 0)`, doubler `Échelle X` ajoute
+`| move(…) | scale(2, 1, 1) | move(…)` autour du centre.
+
+**Maillages importés = pièces comme les autres.** Un `load("fichier.glb")`
+s'édite avec la même boîte à outils que le reste : carte Transformation,
+palette « + Ajouter un réglage » (alléger `decimate`, reconstruire `remesh`,
+matériau `mat`, répéter, miroir…), duplication, suppression, renommage,
+gizmo, historique. Les maillages multi-coques (assemblages) sont acceptés en
+mode permissif et la sortie le signale.
+
+**Persistance des maillages.** Les octets importés sont conservés dans le
+navigateur (IndexedDB) : recharger la page restaure le brouillon *avec* ses
+maillages. Un fichier `.sculta` enregistré embarque aussi ses maillages dans
+un bloc `# @asset:nom:base64` (retiré à la réouverture) : le document est
+auto-suffisant, même sur une autre machine.
+
 ### Édition de scène
 
 Depuis le panneau de droite : **créer** un objet (primitive + position +
@@ -158,7 +179,8 @@ et `.stl` : le maillage est ajouté comme pièce (`nom = load("fichier.glb")`) e
 ses matériaux d'origine sont conservés. Un maillage multi-coques (assemblage
 de plusieurs volumes) est accepté sans le contrôle strict de coque — la
 sortie le signale. Documents : **Ouvrir** / **Enregistrer** manipulent des
-fichiers `.sculta` (texte Sculta-Pipe).
+fichiers `.sculta` (texte Sculta-Pipe) qui embarquent leurs maillages
+importés.
 
 ---
 

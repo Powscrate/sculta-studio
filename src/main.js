@@ -631,7 +631,7 @@ function evalOpts(strict = true) {
 // pour du code écrit à la main — on réessaie en mode permissif : le moteur
 // accepte, émet un avertissement, et tout le reste (rendu, exports, lint)
 // fonctionne. L'avertissement est affiché dans la sortie.
-const RELAXABLE = /multi-shell|overlapping\/self-intersecting/i;
+const RELAXABLE = /multi-shell|overlapping\/self-intersecting|self-intersecting surface/i;
 
 function evalScene(sess, code) {
   try {
@@ -1204,6 +1204,70 @@ async function exportFormat(format) {
 
 const DRAFT_KEY = 'sculta.draft.v1';
 
+// ---------------------------------------------------------------------------
+// Maillages importés : persistance (IndexedDB) et embarquement dans .sculta
+// ---------------------------------------------------------------------------
+//
+// Un `load("kart.glb")` ne désigne PAS un chemin : c'est une clé dans les
+// « assets » de la session moteur. Si les octets disparaissent (rechargement,
+// autre machine, fichier partagé), le code ne s'évalue plus. On garde donc :
+//   • une copie des octets dans IndexedDB → le brouillon se rallume seul ;
+//   • une copie base64 DANS le fichier .sculta (bloc commentaires spécial
+//     `# @asset:nom:base64`) → un document enregistré est auto-suffisant ;
+//   • la restauration au chargement d'un fichier / d'un brouillon.
+const ASSET_MARK = '# @asset:';
+const assetDb = {
+  db: null,
+  open() {
+    if (this.db) return Promise.resolve(this.db);
+    if (!('indexedDB' in globalThis)) return Promise.resolve(null);
+    return new Promise((resolve) => {
+      const req = indexedDB.open('sculta-assets', 1);
+      req.onupgradeneeded = () => { try { req.result.createObjectStore('files'); } catch (_) {} };
+      req.onsuccess = () => { this.db = req.result; resolve(this.db); };
+      req.onerror = () => resolve(null);
+    });
+  },
+  async put(name, bytes) {
+    const db = await this.open();
+    if (!db) return;
+    try {
+      await new Promise((resolve) => {
+        const tx = db.transaction('files', 'readwrite');
+        tx.objectStore('files').put(bytes, name);
+        tx.oncomplete = resolve;
+        tx.onerror = resolve;
+      });
+    } catch (_) { /* quota / mode privé : tant pis */ }
+  },
+  async get(name) {
+    const db = await this.open();
+    if (!db) return null;
+    try {
+      return await new Promise((resolve) => {
+        const tx = db.transaction('files', 'readonly');
+        const req = tx.objectStore('files').get(name);
+        req.onsuccess = () => resolve(req.result ? new Uint8Array(req.result) : null);
+        req.onerror = () => resolve(null);
+      });
+    } catch (_) { return null; }
+  },
+  async getAll() {
+    const db = await this.open();
+    if (!db) return [];
+    try {
+      return await new Promise((resolve) => {
+        const tx = db.transaction('files', 'readonly');
+        const store = tx.objectStore('files');
+        const keysReq = store.getAllKeys();
+        const valsReq = store.getAll();
+        tx.oncomplete = () => resolve((keysReq.result || []).map((k, i) => [String(k), new Uint8Array(valsReq.result[i])]));
+        tx.onerror = () => resolve([]);
+      });
+    } catch (_) { return []; }
+  },
+};
+
 let autosaveTimer = null;
 
 function autosaveNow(immediate = false) {
@@ -1224,6 +1288,75 @@ function autosaveNow(immediate = false) {
 
 function readDraft() {
   try { return JSON.parse(localStorage.getItem(DRAFT_KEY) || 'null'); } catch (_) { return null; }
+}
+
+/** Noms de fichiers référencés par des `load("…")` dans un code. */
+function loadRefsIn(code) {
+  return [...new Set([...String(code || '').matchAll(/\bload\s*\(\s*["']([^"']+)["']/g)].map((m) => m[1]))];
+}
+
+/**
+ * S'assure que chaque maillage référencé par le code est présent dans `assets`
+ * (donc dans la session moteur). Ordre : mémoire → fichiers embarqués →
+ * IndexedDB. Renvoie les noms restés introuvables (et le signale).
+ */
+async function ensureAssetsFor(code, embedded = null) {
+  const missing = [];
+  const sources = [];
+  if (embedded && typeof embedded === 'object') {
+    for (const [n, b64] of Object.entries(embedded)) sources.push([n, b64ToBytes(b64)]);
+  }
+  for (const name of loadRefsIn(code)) {
+    if (assets.has(name)) continue;
+    const emb = sources.find(([n]) => n === name);
+    if (emb) { assets.set(name, emb[1]); continue; }
+    const stored = await assetDb.get(name);
+    if (stored) { assets.set(name, stored); continue; }
+    missing.push(name);
+  }
+  if (missing.length) {
+    console.warn('Maillages introuvables :', missing);
+  }
+  return missing;
+}
+
+function bytesToB64(bytes) {
+  let out = '';
+  const chunk = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunk) {
+    out += String.fromCharCode.apply(null, bytes.subarray(i, i + chunk));
+  }
+  return btoa(out);
+}
+
+function b64ToBytes(b64) {
+  const bin = atob(b64);
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out;
+}
+
+/** Encode les maillages utilisés par un code dans un bloc commentaire. */
+function embedAssetsBlock(code) {
+  const names = loadRefsIn(code).filter((n) => assets.has(n));
+  if (!names.length) return code;
+  const lines = names.map((n) => `${ASSET_MARK}${n}:${bytesToB64(assets.get(n))}`);
+  return `${code.replace(/\s+$/, '')}\n\n${lines.join('\n')}\n`;
+}
+
+/** Extrait (et retire) les blocs `# @asset:` d'un code .sculta. */
+function extractEmbeddedAssets(text) {
+  const embedded = {};
+  const kept = [];
+  for (const line of String(text || '').split('\n')) {
+    if (line.startsWith(ASSET_MARK)) {
+      const rest = line.slice(ASSET_MARK.length);
+      const i = rest.indexOf(':');
+      if (i > 0) { embedded[rest.slice(0, i)] = rest.slice(i + 1).trim(); continue; }
+    }
+    kept.push(line);
+  }
+  return { code: kept.join('\n').replace(/\s+$/, '') + '\n', embedded };
 }
 
 function restoreDraft() {
@@ -1269,7 +1402,7 @@ function detectDialect(code) {
   return null;
 }
 
-async function loadCodeDocument(code, name) {
+async function loadCodeDocument(code, name, embedded = null) {
   docName = name || 'sans-titre';
   codeEditor.value = code;
   appliedCode = '';
@@ -1282,16 +1415,24 @@ async function loadCodeDocument(code, name) {
   if (detected && dialectSelect) { dialect = detected; dialectSelect.value = detected; }
   savedCode = code;
   docDirty(false);
-  if (code.trim()) await runCode();
-  else { refreshOutliner(); setStatus('ready', `Fichier ouvert : ${docName}`); }
+  if (code.trim()) {
+    const missing = await ensureAssetsFor(code, embedded);
+    await runCode();
+    if (missing.length) {
+      setStatus('error', `Maillage introuvable : ${missing.join(', ')} — réimportez-le`);
+    }
+  } else { refreshOutliner(); setStatus('ready', `Fichier ouvert : ${docName}`); }
 }
 
 async function openScultaFile(file) {
   if (!file) return;
   try {
-    const text = await file.text();
-    await loadCodeDocument(text, file.name);
-    setStatus('ready', `Ouvert : ${file.name}`);
+    const raw = await file.text();
+    const { code, embedded } = extractEmbeddedAssets(raw);
+    await loadCodeDocument(code, file.name, embedded);
+    if (!loadRefsIn(code).some((n) => !assets.has(n))) {
+      setStatus('ready', `Ouvert : ${file.name}`);
+    }
   } catch (err) {
     showError(`Ouverture impossible : ${err.message}`);
   }
@@ -1304,7 +1445,8 @@ async function saveScultaFile() {
     docName = `${answer.replace(/\.sculta$/i, '').replace(/[^\w.-]+/g, '_') || 'sans-titre'}.sculta`;
   }
   const name = `${baseName()}.sculta`;
-  downloadBlob(codeEditor.value, name, EXPORT_MIME.sculta);
+  const payload = embedAssetsBlock(codeEditor.value);
+  downloadBlob(payload, name, EXPORT_MIME.sculta);
   savedCode = codeEditor.value;
   docDirty(false);
   setStatus('ready', `Enregistré : ${name}`);
@@ -1350,6 +1492,7 @@ async function importMeshFile(file) {
     const name = file.name.replace(/[^\w.-]+/g, '_');
     const bytes = new Uint8Array(await file.arrayBuffer());
     assets.set(name, bytes);
+    assetDb.put(name, bytes);             // persiste pour brouillon / rechargement
     if (session) session.insertAsset(name, bytes);
     // Nouvelle pièce : identifiant unique + ligne `load("nom")`.
     const partName = uniqueName(codeEditor.value, name.replace(/\.[^.]+$/, ''));
@@ -1883,6 +2026,7 @@ async function main() {
     getControls: () => controls,
     getMesh: () => currentMesh,
     codeEditor,
+    getUnit: () => unit,
     onApply: (code, opts) => applyLiveEdit(code, opts),
     onUndo: () => undo(),
   });
@@ -2034,13 +2178,21 @@ async function main() {
   await initEngine();
   // Brouillon de la session précédente : on le remet dans l'éditeur et, s'il
   // y en a un, on le réexécute pour retrouver la scène telle qu'elle était.
+  // Maillages importés d'une session précédente : on les remet dans `assets`
+  // AVANT d'exécuter le brouillon (sinon `load("…")` échoue).
+  for (const [n, b] of await assetDb.getAll()) assets.set(n, b);
   const hadDraft = restoreDraft();
   inspector?.setSource(codeEditor.value);
   sceneUI?.bind();
   refreshOutliner();
   if (hadDraft && codeEditor.value.trim() && engine) {
+    const missing = await ensureAssetsFor(codeEditor.value);
     await runCode();
-    setStatus('ready', `Brouillon restauré : ${docName}`);
+    if (missing.length) {
+      setStatus('error', `Brouillon restauré — maillage introuvable : ${missing.join(', ')}`);
+    } else {
+      setStatus('ready', `Brouillon restauré : ${docName}`);
+    }
   }
 }
 

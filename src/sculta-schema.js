@@ -293,7 +293,7 @@ const BOOLEANS = {
 
 const MATERIAL = {
   mat: {
-    label: 'Matériau', icon: '◑',
+    label: 'Matériau', icon: '◑', addable: true, category: 'material',
     params: [
       num('metallic', 'Métallicité', 0.2, { named: true, min: 0, max: 1, step: 0.01 }),
       num('roughness', 'Rugosité', 0.5, { named: true, min: 0, max: 1, step: 0.01 }),
@@ -302,7 +302,24 @@ const MATERIAL = {
       num('ior', 'Indice (IOR)', 1.5, { named: true, min: 1, max: 2.5, step: 0.01 }),
       num('emissive_strength', 'Émission', 0, { named: true, min: 0, max: 10, step: 0.1 }),
     ],
-    build: () => 'mat("m", color=(0.8, 0.8, 0.8))',
+    build: () => 'mat("m", color=(0.8, 0.8, 0.8), roughness=0.5)',
+  },
+};
+
+// ---------------------------------------------------------------------------
+// Maillage importé (GLB / OBJ / STL) et retopologie
+// ---------------------------------------------------------------------------
+
+const MESH = {
+  load: {
+    label: 'Maillage importé', icon: '⬢', category: 'mesh',
+    params: [{ key: 'file', label: 'Fichier', kind: 'ref', argIndex: 0 }],
+    build: (v) => `load("${v.file}")`,
+  },
+  remesh: {
+    label: 'Reconstruire (remesh)', icon: '▦', addable: true, category: 'shape',
+    params: [num('voxel_size', 'Taille voxel', 0, { named: true, min: 0 })],
+    build: (v) => `remesh(voxel_size=${n(v.voxel_size)})`,
   },
 };
 
@@ -311,16 +328,17 @@ const MATERIAL = {
 // ---------------------------------------------------------------------------
 
 export const OPS = {
-  ...PRIMITIVES, ...TRANSFORMS, ...SHAPE, ...REPEAT, ...DEFORM, ...BOOLEANS, ...MATERIAL,
+  ...PRIMITIVES, ...TRANSFORMS, ...SHAPE, ...REPEAT, ...DEFORM, ...BOOLEANS, ...MATERIAL, ...MESH,
 };
 
 /** Opérations proposées dans « + Ajouter un réglage », par catégorie. */
 export const PALETTE = [
-  { id: 'transform', label: 'Transformer', icon: '✥', ops: ['move', 'rot', 'scale', 'mirror', 'align'] },
-  { id: 'shape', label: 'Former', icon: '◺', ops: ['bevel', 'shell', 'solidify', 'subsurf', 'smooth', 'flat', 'inset', 'extrude', 'decimate', 'bisect'] },
+  { id: 'transform', label: 'Transformer', icon: '✥', ops: ['mirror', 'align'] },
+  { id: 'shape', label: 'Former', icon: '◺', ops: ['bevel', 'shell', 'solidify', 'subsurf', 'smooth', 'flat', 'inset', 'extrude', 'decimate', 'remesh', 'bisect'] },
   { id: 'repeat', label: 'Répéter', icon: '✳', ops: ['array', 'radial'] },
   { id: 'deform', label: 'Déformer', icon: '∿', ops: ['deform_twist', 'deform_taper', 'deform_bend'] },
   { id: 'combine', label: 'Combiner', icon: '∩', ops: ['cut', 'add', 'intersect'] },
+  { id: 'material', label: 'Matériau', icon: '◑', ops: ['mat'] },
 ];
 
 /** Primitives proposées à la création. */

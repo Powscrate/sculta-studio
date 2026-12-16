@@ -218,7 +218,9 @@ export function groupFromCall(call, base, seen) {
         key: `${call.name}_${param.key}`,
         label: param.label,
         kind: 'ref',
-        value: arg.raw,
+        // Un nom de fichier est écrit entre guillemets dans le code : on les
+        // retire pour l'affichage (une référence de pièce n'en a pas).
+        value: arg.raw.replace(/^"(.*)"$/, '$1'),
         start: base + arg.rawStart,
         end: base + arg.rawEnd,
       });

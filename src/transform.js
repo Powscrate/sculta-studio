@@ -341,6 +341,54 @@ export function appendOps(code, partName, ops) {
 }
 
 /**
+ * Écrit une TRANSFORMATION ABSOLUE complète (position, rotation, échelle) à la
+ * fin de la chaîne d'une pièce — l'équivalent exact de ce que fait le gizmo
+ * lorsqu'on glisse une poignée, mais pilotable depuis l'inspecteur.
+ *
+ * On n'essaie pas de « réécrire » les `move`/`rot`/`scale` existants (ils
+ * peuvent vivre dans un `def`, être calculés, ou être entrelacés avec des
+ * modificateurs) : on AJOUTE la correction qui amène l'objet de l'état `from`
+ * à l'état `to`. C'est la même stratégie que le gizmo, donc même résultat.
+ *
+ * @param {string} code
+ * @param {string} partName
+ * @param {{position:number[],rotation:number[],scale:number[]}} from  état lu
+ * @param {{position?:number[],rotation?:number[],scale?:number[]}} to  cible
+ * @returns {string} nouveau code
+ */
+export function setTransform(code, partName, from, to, pivot = null) {
+  const part = findPartAssignments(code).find((p) => p.name === partName);
+  if (!part) return code;
+  const ops = [];
+  const c = pivot || from.position;
+
+  // Rotation : delta angulaire autour du CENTRE COURANT (l'axe de `rot()` est
+  // l'origine : `move(-c) | rot(d) | move(c)` tourne donc sur place).
+  if (to.rotation) {
+    const dRot = to.rotation.map((v, i) => Math.round((v - from.rotation[i]) * 1000) / 1000);
+    if (!isIdentityValue('rot', dRot)) ops.push(...rotationOps(dRot, c));
+  }
+  // Échelle : rapport (cible / actuel), appliqué autour du centre courant.
+  // Elle s'enchaîne APRÈS la rotation : le repère a tourné, le `move(c)` final
+  // remet le centre exactement en place.
+  if (to.scale) {
+    const ratio = to.scale.map((v, i) => {
+      const cur = Math.abs(from.scale[i]) < 1e-9 ? 1 : from.scale[i];
+      return Math.round((v / cur) * 1000) / 1000;
+    });
+    if (!isIdentityValue('scale', ratio)) ops.push(...scaleOps(ratio, c, c));
+  }
+  // Position : translation AJOUTÉE en dernier (repère monde : s'additionne
+  // exactement à la position courante).
+  if (to.position) {
+    const dPos = to.position.map((v, i) => Math.round((v - from.position[i]) * 100) / 100);
+    if (!isIdentityValue('move', dPos)) ops.push(opText('move', dPos));
+  }
+  if (!ops.length) return code;
+  return compactOps(appendOps(code, partName, ops), partName);
+}
+
+/**
  * Opérations qui placent l'objet à la position ABSOLUE `position` (mm).
  *
  * On écrit la position voulue, jamais un delta : le moteur applique `move` en

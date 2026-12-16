@@ -1192,6 +1192,7 @@ body.resizing-col * { pointer-events: none; }
   text-align: right;
 }
 .param-number:focus { outline: none; border-color: var(--accent); }
+.param-number--wide { width: 100%; flex: 1; text-align: right; }
 
 .param-color {
   -webkit-appearance: none;

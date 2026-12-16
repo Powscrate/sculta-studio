@@ -15,6 +15,9 @@
 import * as THREE from 'three';
 import { inspectSource, analyzePart, applyEdit, hexToNums } from './inspector.js';
 import { renamePart } from './scene-edit.js';
+import { readTransform, setTransform, roundTransform } from './transform.js';
+import { findPartAssignments } from './inspector.js';
+import { unitFromCode, threeToSculta } from './axes.js';
 
 export function createInspector(ctx) {
   const {
@@ -261,6 +264,85 @@ export function createInspector(ctx) {
   }
 
   // -------------------------------------------------------------------------
+  // Groupe « Transformation » universel (position / rotation / échelle)
+  // -------------------------------------------------------------------------
+
+  /**
+   * État absolu d'une pièce : lu depuis le CODE (mêmes règles que le gizmo).
+   * C'est ce qui rend n'importe quelle pièce éditable — y compris un
+   * `load("kart.glb")` sans aucun `move`/`rot`/`scale` dans son code.
+   */
+  function currentTransform(part) {
+    try {
+      return readTransform(codeEditor.value, part);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /** Pivot de rotation/échelle : centre du code (comme l'inspecteur, source de vérité). */
+  function transformGroup(part) {
+    const t = currentTransform(part);
+    if (!t) return null;
+    const r = roundTransform(t);
+    const items = [
+      ...['x', 'y', 'z'].map((a, i) => ({
+        key: `tf_pos_${a}`, kind: 'number', label: `Position ${a.toUpperCase()}`,
+        value: r.position[i], transform: 'position', index: i, step: 1, noSlider: true,
+      })),
+      ...['x', 'y', 'z'].map((a, i) => ({
+        key: `tf_rot_${a}`, kind: 'number', label: `Rotation ${a.toUpperCase()} (°)`,
+        value: r.rotation[i], transform: 'rotation', index: i, step: 1, noSlider: true,
+      })),
+      ...['x', 'y', 'z'].map((a, i) => ({
+        key: `tf_scl_${a}`, kind: 'number', label: `Échelle ${a.toUpperCase()}`,
+        value: r.scale[i], transform: 'scale', index: i, step: 0.05, noSlider: true,
+      })),
+    ];
+    return { title: 'Transformation', icon: '✥', items, transformState: t };
+  }
+
+  /** Modifie un composant de la transformation et réécrit le code en conséquence. */
+  function commitTransform(item, value) {
+    const part = parts.find((p) => p.name === selected);
+    if (!part) return;
+    const from = currentTransform(part);
+    if (!from) return;
+    const t = roundTransform(from);
+    const to = {
+      position: [...t.position],
+      rotation: [...t.rotation],
+      scale: [...t.scale],
+    };
+    to[item.transform][item.index] = Number(value);
+    // Le pivot du geste = centre géométrique du maillon (même valeur que le
+    // gizmo) ; à défaut, la position déclarée.
+    let pivot = null;
+    try {
+      const nodes = nodesForPart(selected);
+      if (nodes.length) {
+        const box = new THREE.Box3();
+        for (const n of nodes) box.expandByObject(n);
+        if (!box.isEmpty()) pivot = threeToSculta(box.getCenter(new THREE.Vector3()), unitFromCode(codeEditor.value, ctx.getUnit?.() || 'cm'));
+      }
+    } catch (_) { /* on retombe sur la position du code */ }
+    const next = setTransform(codeEditor.value, selected, from, to, pivot);
+    if (next === codeEditor.value) return;
+    if (!burstOpen) {
+      history.push(codeEditor.value);
+      if (history.length > 60) history.shift();
+      burstOpen = true;
+      updateUndoButton();
+    }
+    clearTimeout(burstTimer);
+    burstTimer = setTimeout(() => { burstOpen = false; }, 700);
+    codeEditor.value = next;
+    source = next;
+    parts = inspectSource(next);
+    scheduleApply(next);
+  }
+
+  // -------------------------------------------------------------------------
   // Rendu du panneau
   // -------------------------------------------------------------------------
 
@@ -268,7 +350,8 @@ export function createInspector(ctx) {
 
   /** Signature de structure : si elle change, le DOM doit être reconstruit. */
   function structureKey(part) {
-    return part.groups.map((g) => g.title + ':' + g.items.map((i) => i.key + ':' + i.kind).join(',')).join('|');
+    const tf = transformGroup(part) ? 'tf|' : '';
+    return tf + part.groups.map((g) => g.title + ':' + g.items.map((i) => i.key + ':' + i.kind).join(',')).join('|');
   }
 
   function renderPanel(force = false) {
@@ -296,12 +379,14 @@ export function createInspector(ctx) {
     renderStats(part);
     els.parts.textContent = `${parts.length} pièce${parts.length > 1 ? 's' : ''}`;
     els.body.innerHTML = '';
-    if (!part.groups.length) {
+    const tf = transformGroup(part);
+    const groups = tf ? [tf, ...part.groups] : part.groups;
+    if (!groups.length) {
       els.body.innerHTML = `<div class="inspector-empty">Cette pièce ne contient aucun réglage numérique simple.<br>Elle est peut-être calculée à partir d'autres pièces :<br>sélectionnez plutôt l'une de ses formes de base.</div>`;
       return;
     }
     const items = [];
-    for (const group of part.groups) {
+    for (const group of groups) {
       const section = document.createElement('div');
       section.className = 'param-group' + (group.shared ? ' param-group--shared' : '');
       const title = document.createElement('div');
@@ -412,6 +497,29 @@ export function createInspector(ctx) {
       sel.addEventListener('change', () => commitItem(item.key, sel.value));
       wrap.appendChild(sel);
 
+    } else if (item.noSlider) {
+      // Transformation : champ numérique seul (pas de curseur sur des valeurs
+      // absolues potentiellement très grandes).
+      const num = document.createElement('input');
+      num.type = 'number';
+      num.className = 'param-number param-number--wide';
+      num.step = item.step ?? 1;
+      num.value = fmtInput(item.value);
+      let raf = null;
+      const push = () => {
+        const v = Number(num.value);
+        if (num.value === '' || num.value === '-' || !Number.isFinite(v)) return;
+        if (raf) cancelAnimationFrame(raf);
+        raf = requestAnimationFrame(() => commitItem(item.key, fmtCode(v, false)));
+      };
+      num.addEventListener('input', push);
+      num.addEventListener('blur', () => {
+        const v = Number(num.value);
+        if (!Number.isFinite(v)) { num.value = fmtInput(item.value); return; }
+        num.value = fmtInput(v);
+      });
+      wrap.appendChild(num);
+
     } else {
       // Nombre : curseur + champ numérique
       const isInt = item.kind === 'int';
@@ -505,19 +613,19 @@ export function createInspector(ctx) {
   function commitItem(key, replacement, opts = {}) {
     const item = flatItems.find((it) => it.key === key);
     if (!item) return;
+    if (item.transform) {
+      commitTransform(item, Number(replacement));
+      return;
+    }
 
     // Offsets recalculés depuis le texte courant : indispensable, sinon une
     // deuxième modification écrirait sur la plage périmée et corromprait le
     // code (bug observé : « 69.929.6 » au lieu de « 69.9 »).
     const part = parts.find((p) => p.name === selected);
     if (part) {
-      const fresh = analyzePart(part, codeEditor.value);
-      const idx = flatItems.findIndex((it) => it.key === key);
-      const f = fresh.flatMap((g) => g.items)[idx];
-      if (f && f.key === key) {
-        item.start = f.start;
-        item.end = f.end;
-      }
+      const fresh = analyzePart(part, codeEditor.value).flatMap((g) => g.items);
+      const f = fresh.find((it) => it.key === key);
+      if (f) { item.start = f.start; item.end = f.end; }
     }
     commit(item.start, item.end, replacement, opts);
   }
@@ -619,17 +727,16 @@ export function createInspector(ctx) {
   function resyncItems() {
     const part = parts.find((p) => p.name === selected);
     if (!part) return false;
-    const fresh = analyzePart(part, codeEditor.value);
-    if (fresh.length !== flatItems.length) return false;
-    let i = 0;
-    for (const group of fresh) {
-      for (const item of group.items) {
-        const target = flatItems[i++];
-        if (!target || target.key !== item.key) return false;
-        target.value = item.value;
-        target.start = item.start;
-        target.end = item.end;
-      }
+    const tf = transformGroup(part);
+    const fresh = [...(tf ? [tf] : []), ...analyzePart(part, codeEditor.value)];
+    const freshItems = fresh.flatMap((g) => g.items);
+    if (freshItems.length !== flatItems.length) return false;
+    for (let i = 0; i < freshItems.length; i++) {
+      const item = freshItems[i];
+      const target = flatItems[i];
+      if (!target || target.key !== item.key) return false;
+      target.value = item.value;
+      if (item.start != null) { target.start = item.start; target.end = item.end; }
     }
     return true;
   }
@@ -642,10 +749,10 @@ export function createInspector(ctx) {
       if (!row) return;
       const slider = row.querySelector('.param-slider');
       const num = row.querySelector('.param-number');
-      if (slider && num && document.activeElement !== num) {
+      if (num && document.activeElement !== num) {
         // On ne réécrit pas la valeur du curseur qu'on est en train de
         // déplacer : sinon il saute en arrière pendant le glissement.
-        if (document.activeElement !== slider) slider.value = item.value;
+        if (slider && document.activeElement !== slider) slider.value = item.value;
         num.value = fmtInput(item.value);
       }
       const color = row.querySelector('.param-color');
