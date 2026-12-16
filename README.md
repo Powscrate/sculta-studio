@@ -281,12 +281,18 @@ la mécanique d'édition en action.
 - **« WebGL indisponible — aperçu 3D temps réel désactivé »** : le navigateur
   refuse de créer un contexte WebGL (accélération matérielle coupée, pilote
   graphique à mettre à jour, iframe restreinte…). Sculta Studio continue de
-  fonctionner en **mode dégradé** : le moteur Sculta (WASM) exécute le code,
-  l'outliner, l'inspecteur, l'historique, les fichiers et **tous les exports**
-  restent actifs ; la vue 3D est alors une image dessinée par le moteur
-  logiciel, qui suit les touches `1`/`3`/`7` et la bascule `5`. Pour retrouver
-  la 3D interactive : activez l'accélération matérielle dans les réglages du
-  navigateur puis cliquez **Réessayer**.
+  fonctionner en **mode dégradé (2D)** : le moteur Sculta (WASM) exécute le
+  code, l'outliner, l'inspecteur, l'historique, les fichiers et **tous les
+  exports** restent actifs. L'aperçu devient une **planche de 6 vues** dessinée
+  par le moteur logiciel — **Face** (+X), **Droite** (−Y), **Dessus** (+Z),
+  **Arrière** (−X), **Gauche** (+Y) et **Iso** — pour apprécier le modèle sous
+  tous les angles : un clic sur une tuile l'agrandit en **vue unique** ; les
+  touches `1`/`3`/`7` (avec `Maj` = opposé, `Maj+7` = Dessous) choisissent une
+  vue en grand, `5` ou les boutons **Vues multiples / Vue unique** basculent
+  entre les deux. La vue *Dessous* n'existant pas dans le moteur, elle est
+  rendue depuis le Dessus retourné verticalement (même orientation que la
+  caméra WebGL). Pour retrouver la 3D interactive : activez l'accélération
+  matérielle dans les réglages du navigateur puis cliquez **Réessayer**.
 - **« Maillage introuvable »** au chargement d'un `.sculta` : le fichier
   référençait un `load("x.glb")` sans embarquer ses octets ; réimportez le
   maillage (`Fichier ▸ Importer…`).

@@ -53,7 +53,7 @@ function viewDir(name) {
 }
 
 export function createViewNav(ctx) {
-  const { wrap, controls, persp, ortho, getCamera, setCamera, onFrameSelected, onFrameAll, status, onViewChange } = ctx;
+  const { wrap, controls, persp, ortho, getCamera, setCamera, onFrameSelected, onFrameAll, status, onViewChange, onKey5 } = ctx;
 
   const state = {
     projection: 'persp',
@@ -341,7 +341,7 @@ export function createViewNav(ctx) {
         case 'Digit7': case 'Numpad7':
           e.preventDefault(); goView(opp ? 'bottom' : 'top'); break;
         case 'Digit5': case 'Numpad5':
-          if (!e.ctrlKey && !e.metaKey) { e.preventDefault(); toggleProjection(); }
+          if (!e.ctrlKey && !e.metaKey) { e.preventDefault(); onKey5 ? onKey5() : toggleProjection(); }
           break;
         case 'Period': case 'NumpadDecimal':
           e.preventDefault(); onFrameSelected?.(); break;
