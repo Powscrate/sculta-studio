@@ -29,6 +29,8 @@ import { createMultiSelect } from './multi-select.js';
 import { createView2D } from './view2d.js';
 import { createExports, EXPORT_MIME } from './exports.js';
 import { createFiles } from './files.js';
+import { createHelpUI } from './help-ui.js';
+import { EXAMPLES } from './help-content.js';
 import { buildShareUrl, decodeCodeFromHash, clearShareHash, SHARE_WARN_LEN } from './share-link.js';
 import { readTransform, rotationMatrix } from './transform.js';
 import { findPartAssignments } from './inspector.js';
@@ -667,49 +669,6 @@ const ORIGINAL_TITLES = new Map();   // infobulles d'origine, restaurées quand 
 // Les anciens exemples utilisaient une syntaxe « cube taille: 20 » qui n'est pas
 // celle du moteur : ils échouaient tous avec « unexpected character ':' ».
 // ---------------------------------------------------------------------------
-const EXAMPLES = [
-  {
-    title: 'Cube',
-    desc: 'Cube 30 mm avec arêtes adoucies',
-    code: 'cube = box(30, 30, 30, z0=0)\n  | bevel(vertical, 2)\n  | mat("acier", color=(0.55, 0.68, 0.85), metallic=0.9, roughness=0.25)',
-  },
-  {
-    title: 'Sphère',
-    desc: 'Sphère de rayon 15 mm',
-    code: 'sphere = sphere(15)\n  | mat("mat", color=(0.78, 0.60, 0.95), roughness=0.35)',
-  },
-  {
-    title: 'Cylindre',
-    desc: 'Cylindre Ø16 × 30 mm',
-    code: 'cylindre = cyl(8, 30, segs=48, z0=0)\n  | bevel(top_rim, 1.2)\n  | mat("alu", color=(0.72, 0.75, 0.80), metallic=0.85, roughness=0.3)',
-  },
-  {
-    title: 'Booléen (soustraction)',
-    desc: 'Cube avec sphère évidée',
-    code: 'piece = box(30, 30, 30, z0=0)\n  | cut(sphere(12))\n  | mat("piece", color=(0.90, 0.55, 0.25), roughness=0.5)',
-  },
-  {
-    title: 'Échappée (extrusion)',
-    desc: 'Plaque carrée extrudée 4 mm',
-    code: 'plaque = extrude2d([(-10, -10), (10, -10), (10, 10), (-10, 10)], 0, 4)\n  | bevel(all, 0.6)\n  | mat("plaque", color=(0.30, 0.78, 0.55), roughness=0.6)',
-  },
-  {
-    title: 'Assemblage',
-    desc: 'Deux cubes nommés',
-    code: 'a = box(20, 20, 20, z0=0)\n  | mat("a", color=(0.55, 0.68, 0.85), metallic=0.9, roughness=0.25)\nb = box(20, 20, 20, z0=0) | move(25, 0, 0)\n  | mat("b", color=(0.95, 0.55, 0.35), roughness=0.4)',
-  },
-  {
-    title: 'Tore',
-    desc: 'Anneau R 15, tube 4 mm',
-    code: 'anneau = torus(15, 4)\n  | mat("anneau", color=(0.95, 0.80, 0.35), metallic=0.7, roughness=0.25)',
-  },
-  {
-    title: 'Cône',
-    desc: 'Cône h 25 mm, rayon 10 mm',
-    code: 'cone = cone(10, 0, 25)\n  | mat("cone", color=(0.85, 0.35, 0.45), roughness=0.45)',
-  },
-];
-
 // ---------------------------------------------------------------------------
 // Utilitaires
 // ---------------------------------------------------------------------------
@@ -1642,27 +1601,6 @@ async function resetSession() {
 // Galerie d'exemples
 // ---------------------------------------------------------------------------
 
-function renderExamples() {
-  exampleGrid.innerHTML = '';
-  EXAMPLES.forEach((ex) => {
-    const btn = document.createElement('button');
-    btn.className = 'btn-example';
-    btn.type = 'button';
-    btn.innerHTML = `
-      <span class="ex-title">${ex.title}</span>
-      <span class="ex-desc">${ex.desc}</span>
-    `;
-    btn.title = 'Insérer cet exemple dans l’éditeur';
-    btn.addEventListener('click', () => {
-      setEditorCode(ex.code);
-      codeEditor.focus();
-      updateSelectionHint();
-      docDirty(true);
-    });
-    exampleGrid.appendChild(btn);
-  });
-}
-
 function updateSelectionHint() {
   const hint = $('editor-hint');
   if (hint) {
@@ -1771,85 +1709,27 @@ function toggleExportMenu() {
   }
 }
 
-const HELP_GROUPS = [
-  ['Vues', [
-    ['1 / 3 / 7 · pavé num.', 'Face / Côté / Dessus'],
-    ['Maj ou Ctrl + 1/3/7', 'Vue opposée'],
-    ['Maj + 4  (ou boutons 3D / 2D)', 'Basculer 3D temps réel ⇄ planche 2D multi-vues'],
-    ['5', 'Perspective ⇄ Orthographique (3D) · Vues multiples ⇄ vue unique (2D)'],
-    ['Mode 2D : clic sur une tuile', 'Agrandir cette vue'],
-    ['Clic sur les bulles X Y Z', 'Vue alignée'],
-    ['· (point) ou ,', 'Cadrer la sélection'],
-    ['Origine (Home)', 'Cadrer tout le modèle'],
-    ['Clic droit / molette', 'Tourner la vue / zoomer'],
-    ['Maj + clic droit, ou Ctrl + glisser', 'Déplacer la vue (pan)'],
-  ]],
-  ['Objets', [
-    ['G / R / S', 'Déplacer / Tourner / Redimensionner'],
-    ['X / Y / Z pendant un geste', 'Verrouiller un axe'],
-    ['Maj + glisser (poignée)', 'Plan libre'],
-    ['Alt + glisser (rotation / échelle)', 'Pas de 15° / 0,1'],
-    ['Échap', 'Annuler le geste'],
-    ['Maj + D', 'Dupliquer la sélection'],
-    ['H', 'Masquer / afficher la pièce sélectionnée'],
-    ['Maj + H', 'Tout afficher'],
-    ['/ (ou clic droit dans l’outliner)', 'Isoler la sélection (rappel : retour à l’état précédent)'],
-    ['Œil de l’outliner', 'Masquer une pièce (3D et planche 2D)'],
-    ['Suppr / Retour arrière', 'Supprimer la sélection'],
-    ['F2 ou double-clic sur le nom', 'Renommer'],
-    ['Clic dans la vue 3D', 'Sélectionner une pièce'],
-  ]],
-  ['Écrire du code', [
-    ['Tab / Maj + Tab', 'Indenter / désindenter (ligne ou sélection)'],
-    ['Entrée', 'Indentation auto après « | » ou parenthèse ouverte'],
-    ['Échap dans l’éditeur', 'Libérer le clavier (Tab sort du champ)'],
-    ['Erreur signalée', 'La ligne fautive passe en rouge et défile à l’écran'],
-  ]],
-  ['Historique & fichiers', [
-    ['Ctrl + Z · Ctrl + Maj + Z · Ctrl + Y', 'Annuler · Rétablir'],
-    ['Ctrl + Entrée', 'Exécuter le code'],
-    ['Ctrl + S', 'Enregistrer (.sculta)'],
-    ['Ctrl + O', 'Ouvrir un fichier'],
-    ['Ctrl + K', 'Palette de commandes (actions, pièces, exemples)'],
-    ['Glisser-déposer', 'Fichier .sculta ou maillage'],
-    ['?', 'Cette aide'],
-  ]],
-];
+// ---------------------------------------------------------------------------
+// Aide et grille d'exemples — module dédié (src/help-ui.js + help-content.js)
+// ---------------------------------------------------------------------------
+let helpUI = null;
 
-function buildHelp() {
-  const grid = $('help-grid');
-  if (!grid) return;
-  grid.innerHTML = '';
-  for (const [title, rows] of HELP_GROUPS) {
-    const g = document.createElement('div');
-    g.className = 'help-group';
-    const h = document.createElement('h4');
-    h.textContent = title;
-    g.appendChild(h);
-    for (const [keys, what] of rows) {
-      const r = document.createElement('div');
-      r.className = 'help-row';
-      const k = document.createElement('kbd');
-      k.textContent = keys;
-      const w = document.createElement('span');
-      w.textContent = what;
-      r.append(w, k);
-      g.appendChild(r);
-    }
-    grid.appendChild(g);
-  }
+function renderExamples() { return helpUI?.renderExamples(); }
+function openHelpModal() { return helpUI?.openHelpModal(); }
+function closeHelpModal() { return helpUI?.closeHelpModal(); }
+
+function initHelpUI() {
+  helpUI = createHelpUI({
+    exampleGrid,
+    onPickExample: (ex) => {
+      setEditorCode(ex.code);
+      codeEditor.focus();
+      updateSelectionHint();
+      docDirty(true);
+    },
+  });
 }
 
-function openHelpModal() {
-  const dlg = $('modal-help');
-  if (!dlg) return;
-  buildHelp();
-  dlg.showModal();
-}
-
-function closeHelpModal() { $('modal-help')?.close(); }
-
-/** Copie un lien partageable (code du modèle encodé dans l'URL) dans le presse-papiers. */
 async function shareCurrentModel() {
   try {
     const url = await buildShareUrl(codeEditor.value);
@@ -2420,6 +2300,7 @@ async function main() {
     rememberState(previousCode);
   });
   inspector.setSceneUI(sceneUI);
+  initHelpUI();
   renderExamples();
   // Panneau d'éclairage : construit avant les écouteurs, qui le manipulent.
   lightPanel = createLightPanel($('light-panel'), lightRig);
