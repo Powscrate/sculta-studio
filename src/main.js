@@ -27,6 +27,8 @@ import { createTheme } from './theme.js';
 import { createCommandPalette } from './command-palette.js';
 import { createMultiSelect } from './multi-select.js';
 import { createView2D } from './view2d.js';
+import { createExports, EXPORT_MIME } from './exports.js';
+import { createFiles } from './files.js';
 import { buildShareUrl, decodeCodeFromHash, clearShareHash, SHARE_WARN_LEN } from './share-link.js';
 import { readTransform, rotationMatrix } from './transform.js';
 import { findPartAssignments } from './inspector.js';
@@ -1435,316 +1437,40 @@ function onWindowResize() {
 // Exports (utilise réellement le moteur Sculta WASM local)
 // ---------------------------------------------------------------------------
 
-const EXPORT_MIME = {
-  glb: 'model/gltf-binary',
-  stl: 'model/stl',
-  step: 'application/step',
-  obj: 'model/obj',
-  '3mf': 'model/3mf',
-  png: 'image/png',
-  svg: 'image/svg+xml',
-  sculta: 'text/plain',
-};
-
-/** Nom de fichier propre à partir du document courant. */
-function baseName() {
-  return String(docName || 'sans-titre').replace(/\.sculta$/i, '').replace(/[^\w.-]+/g, '_') || 'sans-titre';
-}
-
-/** Capture PNG de la VUE 3D courante (caméra, cadrage, éclairage réels). */
-function renderViewPng(size = 2048) {
-  if (!renderer || !scene || !camera) return null;
-  const prevSize = renderer.getSize(new THREE.Vector2());
-  const prevRatio = renderer.getPixelRatio();
-  const prevAspect = camera.isPerspectiveCamera ? camera.aspect : null;
-  try {
-    renderer.setPixelRatio(1);
-    const w = size;
-    const h = Math.round(size * (prevSize.y / Math.max(prevSize.x, 1)));
-    renderer.setSize(w, h, false);
-    if (camera.isPerspectiveCamera) {
-      camera.aspect = w / h;
-      camera.updateProjectionMatrix();
-    } else {
-      const halfH = Math.max(camera.top - camera.bottom, 1e-6) / 2;
-      camera.top = halfH; camera.bottom = -halfH;
-      camera.left = -halfH * (w / h); camera.right = halfH * (w / h);
-      camera.updateProjectionMatrix();
-    }
-    renderer.render(scene, camera);
-    const url = renderer.domElement.toDataURL('image/png');
-    const bin = atob(url.split(',')[1]);
-    const out = new Uint8Array(bin.length);
-    for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
-    return out;
-  } finally {
-    renderer.setPixelRatio(prevRatio);
-    renderer.setSize(prevSize.x, prevSize.y, false);
-    if (prevAspect != null) { camera.aspect = prevAspect; }
-    else {
-      const halfH = Math.max(camera.top - camera.bottom, 1e-6) / 2;
-      camera.top = halfH; camera.bottom = -halfH;
-      camera.left = -halfH * (prevSize.x / Math.max(prevSize.y, 1)); camera.right = halfH * (prevSize.x / Math.max(prevSize.y, 1));
-    }
-    camera.updateProjectionMatrix();
-    renderer.render(scene, camera);
-  }
-}
-
-/**
- * Exporte la scène. `format` : glb | stl | step | obj | 3mf | svg | png-view |
- * png-quad | sculta (code source seulement).
- */
-async function exportFormat(format) {
-  const code = codeEditor.value;
-  if (format === 'sculta') {
-    const name = `${baseName()}.sculta`;
-    downloadBlob(code, name, EXPORT_MIME.sculta);
-    savedCode = code;
-    docDirty(false);
-    setStatus('ready', `Enregistré : ${name}`);
-    return;
-  }
-  if (!currentMesh || !session) {
-    showError('Aucune scène à exporter : exécutez d\'abord du code.');
-    return;
-  }
-  // Export de la pièce sélectionnée seule : `part-<format>`.
-  const partMatch = /^part-(stl|step|glb|obj)$/.exec(format);
-  if (partMatch) {
-    const partName = inspector?.getSelected();
-    if (!partName) { showError('Sélectionnez d’abord une pièce (dans la vue ou l’outliner).'); return; }
-    setBusy(true);
-    try {
-      const ext = partMatch[1];
-      const out = session.exportBytes(ext, { part: partName });
-      const safe = String(partName).replace(/[^\w.-]+/g, '_');
-      const filename = `${baseName()}-${safe}.${ext}`;
-      downloadBlob(out, filename, EXPORT_MIME[ext] || 'application/octet-stream');
-      setStatus('ready', `Exporté (pièce « ${partName} ») : ${filename}`);
-    } catch (err) {
-      showError(`Export de la pièce échoué : ${err.message}`);
-    } finally {
-      setBusy(false);
-    }
-    return;
-  }
-  setBusy(true);
-  try {
-    let out;
-    let ext = format;
-    let filename;
-    if (format === 'png-view') {
-      out = renderViewPng(2048);
-      if (!out) {
-        // Pas de WebGL : le moteur logiciel rend une vue isométrique de la scène.
-        out = session.exportViewPngBytes({ view: 'iso', size: 2048, scene: true });
-        setStatus('ready', 'WebGL indisponible — vue isométrique générée par le moteur');
-      }
-      ext = 'png';
-      filename = `${baseName()}-vue.png`;
-    } else if (format === 'png' || format === 'png-quad') {
-      out = session.exportScenePngBytes(1024, 'quad');
-      ext = 'png';
-      filename = `${baseName()}-studio.png`;
-    } else if (format === 'svg') {
-      out = session.exportSceneSvg();
-      filename = `${baseName()}-plan.svg`;
-    } else {
-      out = session.exportSceneBytes(ext);
-      filename = `${baseName()}.${ext}`;
-    }
-    downloadBlob(out, filename, EXPORT_MIME[ext] || 'application/octet-stream');
-    setStatus('ready', `Exporté : ${filename}`);
-  } catch (err) {
-    showError(`Export ${format} échoué: ${err.message}`);
-  } finally {
-    setBusy(false);
-  }
-}
-
 // ---------------------------------------------------------------------------
-// Sauvegarde automatique du brouillon (localStorage)
-//
-// Le code est gardé en continu : fermer l'onglet ou recharger la page ne perd
-// plus le travail. C'est un BROUILLON — le fichier officiel reste `.sculta`.
+// Exports — module dédié (src/exports.js)
 // ---------------------------------------------------------------------------
+let exportsApi = null;
+const baseName = () => exportsApi?.baseName() ?? 'sans-titre';
+const renderViewPng = (size) => exportsApi?.renderViewPng(size) ?? null;
+const exportFormat = (format) => exportsApi?.exportFormat(format);
 
-const DRAFT_KEY = 'sculta.draft.v1';
-
-// ---------------------------------------------------------------------------
-// Maillages importés : persistance (IndexedDB) et embarquement dans .sculta
-// ---------------------------------------------------------------------------
-//
-// Un `load("kart.glb")` ne désigne PAS un chemin : c'est une clé dans les
-// « assets » de la session moteur. Si les octets disparaissent (rechargement,
-// autre machine, fichier partagé), le code ne s'évalue plus. On garde donc :
-//   • une copie des octets dans IndexedDB → le brouillon se rallume seul ;
-//   • une copie base64 DANS le fichier .sculta (bloc commentaires spécial
-//     `# @asset:nom:base64`) → un document enregistré est auto-suffisant ;
-//   • la restauration au chargement d'un fichier / d'un brouillon.
-const ASSET_MARK = '# @asset:';
-const assetDb = {
-  db: null,
-  open() {
-    if (this.db) return Promise.resolve(this.db);
-    if (!('indexedDB' in globalThis)) return Promise.resolve(null);
-    return new Promise((resolve) => {
-      const req = indexedDB.open('sculta-assets', 1);
-      req.onupgradeneeded = () => { try { req.result.createObjectStore('files'); } catch (_) {} };
-      req.onsuccess = () => { this.db = req.result; resolve(this.db); };
-      req.onerror = () => resolve(null);
-    });
-  },
-  async put(name, bytes) {
-    const db = await this.open();
-    if (!db) return;
-    try {
-      await new Promise((resolve) => {
-        const tx = db.transaction('files', 'readwrite');
-        tx.objectStore('files').put(bytes, name);
-        tx.oncomplete = resolve;
-        tx.onerror = resolve;
-      });
-    } catch (_) { /* quota / mode privé : tant pis */ }
-  },
-  async get(name) {
-    const db = await this.open();
-    if (!db) return null;
-    try {
-      return await new Promise((resolve) => {
-        const tx = db.transaction('files', 'readonly');
-        const req = tx.objectStore('files').get(name);
-        req.onsuccess = () => resolve(req.result ? new Uint8Array(req.result) : null);
-        req.onerror = () => resolve(null);
-      });
-    } catch (_) { return null; }
-  },
-  async getAll() {
-    const db = await this.open();
-    if (!db) return [];
-    try {
-      return await new Promise((resolve) => {
-        const tx = db.transaction('files', 'readonly');
-        const store = tx.objectStore('files');
-        const keysReq = store.getAllKeys();
-        const valsReq = store.getAll();
-        tx.oncomplete = () => resolve((keysReq.result || []).map((k, i) => [String(k), new Uint8Array(valsReq.result[i])]));
-        tx.onerror = () => resolve([]);
-      });
-    } catch (_) { return []; }
-  },
-};
-
-let autosaveTimer = null;
-
-function autosaveNow(immediate = false) {
-  clearTimeout(autosaveTimer);
-  const write = () => {
-    try {
-      if (codeEditor.value.trim()) {
-        localStorage.setItem(DRAFT_KEY, JSON.stringify({
-          code: codeEditor.value, docName, unit, dialect, t: Date.now(),
-        }));
-      } else {
-        localStorage.removeItem(DRAFT_KEY);
-      }
-    } catch (_) { /* stockage plein ou indisponible : on n'insiste pas */ }
-  };
-  if (immediate) write(); else autosaveTimer = setTimeout(write, 500);
-}
-
-function readDraft() {
-  try { return JSON.parse(localStorage.getItem(DRAFT_KEY) || 'null'); } catch (_) { return null; }
-}
-
-/** Noms de fichiers référencés par des `load("…")` dans un code. */
-function loadRefsIn(code) {
-  return [...new Set([...String(code || '').matchAll(/\bload\s*\(\s*["']([^"']+)["']/g)].map((m) => m[1]))];
-}
-
-/**
- * S'assure que chaque maillage référencé par le code est présent dans `assets`
- * (donc dans la session moteur). Ordre : mémoire → fichiers embarqués →
- * IndexedDB. Renvoie les noms restés introuvables (et le signale).
- */
-async function ensureAssetsFor(code, embedded = null) {
-  const missing = [];
-  const sources = [];
-  if (embedded && typeof embedded === 'object') {
-    for (const [n, b64] of Object.entries(embedded)) sources.push([n, b64ToBytes(b64)]);
-  }
-  for (const name of loadRefsIn(code)) {
-    if (assets.has(name)) continue;
-    const emb = sources.find(([n]) => n === name);
-    if (emb) { assets.set(name, emb[1]); continue; }
-    const stored = await assetDb.get(name);
-    if (stored) { assets.set(name, stored); continue; }
-    missing.push(name);
-  }
-  if (missing.length) {
-    console.warn('Maillages introuvables :', missing);
-  }
-  return missing;
-}
-
-function bytesToB64(bytes) {
-  let out = '';
-  const chunk = 0x8000;
-  for (let i = 0; i < bytes.length; i += chunk) {
-    out += String.fromCharCode.apply(null, bytes.subarray(i, i + chunk));
-  }
-  return btoa(out);
-}
-
-function b64ToBytes(b64) {
-  const bin = atob(b64);
-  const out = new Uint8Array(bin.length);
-  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
-  return out;
-}
-
-/** Encode les maillages utilisés par un code dans un bloc commentaire. */
-function embedAssetsBlock(code) {
-  const names = loadRefsIn(code).filter((n) => assets.has(n));
-  if (!names.length) return code;
-  const lines = names.map((n) => `${ASSET_MARK}${n}:${bytesToB64(assets.get(n))}`);
-  return `${code.replace(/\s+$/, '')}\n\n${lines.join('\n')}\n`;
-}
-
-/** Extrait (et retire) les blocs `# @asset:` d'un code .sculta. */
-function extractEmbeddedAssets(text) {
-  const embedded = {};
-  const kept = [];
-  for (const line of String(text || '').split('\n')) {
-    if (line.startsWith(ASSET_MARK)) {
-      const rest = line.slice(ASSET_MARK.length);
-      const i = rest.indexOf(':');
-      if (i > 0) { embedded[rest.slice(0, i)] = rest.slice(i + 1).trim(); continue; }
-    }
-    kept.push(line);
-  }
-  return { code: kept.join('\n').replace(/\s+$/, '') + '\n', embedded };
-}
-
-function restoreDraft() {
-  const d = readDraft();
-  if (!d || typeof d.code !== 'string' || !d.code.trim()) return false;
-  setEditorCode(d.code);
-  if (d.docName) docName = d.docName;
-  if (d.unit && unitSelect && [...unitSelect.options].some((o) => o.value === d.unit)) {
-    unit = d.unit; unitSelect.value = d.unit;
-  }
-  if (d.dialect && dialectSelect) { dialect = d.dialect; dialectSelect.value = d.dialect; }
-  appliedCode = d.code;
-  history?.reset();
-  markDirty();
-  return true;
+function initExports() {
+  exportsApi = createExports({
+    get renderer() { return renderer; },
+    get scene() { return scene; },
+    get camera() { return camera; },
+    get session() { return session; },
+    get currentMesh() { return currentMesh; },
+    THREE,
+    getCode: () => codeEditor.value,
+    getDocName: () => docName,
+    getSelectedPart: () => inspector?.getSelected?.() || null,
+    onSaved: (code) => { savedCode = code; docDirty(false); },
+    showError: (m) => showError(m),
+    setBusy: (b) => setBusy(b),
+    setStatus: (kind, text) => setStatus(kind, text),
+    downloadBlob: (data, name, mime) => downloadBlob(data, name, mime),
+  });
 }
 
 // ---------------------------------------------------------------------------
 // Fichiers : Ouvrir / Enregistrer (.sculta), importer un maillage, glisser-déposer
 // ---------------------------------------------------------------------------
+// Brouillon, assets IndexedDB, embarquement base64 et chargement/enregistrement
+// vivent dans src/files.js. Ici : le titre du document, le dialogue de nom et
+// les fins adaptateurs utilisés par le reste de main.js.
+let files = null;
 
 function docDirty(dirty) {
   if (!brandFile) return;
@@ -1756,69 +1482,6 @@ function docDirty(dirty) {
 /** Marque le document modifié si le code diffère du dernier état enregistré. */
 function markDirty() {
   docDirty(codeEditor.value !== savedCode);
-}
-
-/** Charge du code dans l'éditeur, réinitialise l'historique, exécute. */
-/** Devine le dialecte d'un code ; renvoie null si aucune certitude. */
-function detectDialect(code) {
-  const lines = String(code || '').split('\n')
-    .map((l) => l.trim())
-    .filter((l) => l && !l.startsWith('#'));
-  if (!lines.length) return null;
-  if (lines.some((l) => /^[A-Za-z_]\w*\s*=(?!=)/.test(l))) return 'pipe';
-  if (lines.some((l) => /^(new|mov|rot|scl|bev|sub|add|int|shl|ext|ins|subdiv|z0|mir|del|ckpt|rb|undo)(\s|$)/.test(l))) return 'compact';
-  return null;
-}
-
-async function loadCodeDocument(code, name, embedded = null) {
-  docName = name || 'sans-titre';
-  setEditorCode(code);
-  appliedCode = '';
-  dropRenderSession();
-  history?.reset();
-  if (inspector) inspector.setSource(code, { keepHistory: false });
-  // Le dialecte se déduit du contenu (dans les deux sens) : une affectation
-  // « nom = … » ⇒ Sculta-Pipe ; sinon une instruction du DSL compact
-  // (« new a box 10 10 10 », « mov a 5 0 0 ») ⇒ compact.
-  const detected = detectDialect(code);
-  if (detected && dialectSelect) { dialect = detected; dialectSelect.value = detected; }
-  savedCode = code;
-  docDirty(false);
-  if (code.trim()) {
-    const missing = await ensureAssetsFor(code, embedded);
-    await runCode();
-    if (missing.length) {
-      setStatus('error', `Maillage introuvable : ${missing.join(', ')} — réimportez-le`);
-    }
-  } else { refreshOutliner(); setStatus('ready', `Fichier ouvert : ${docName}`); }
-}
-
-async function openScultaFile(file) {
-  if (!file) return;
-  try {
-    const raw = await file.text();
-    const { code, embedded } = extractEmbeddedAssets(raw);
-    await loadCodeDocument(code, file.name, embedded);
-    if (!loadRefsIn(code).some((n) => !assets.has(n))) {
-      setStatus('ready', `Ouvert : ${file.name}`);
-    }
-  } catch (err) {
-    showError(`Ouverture impossible : ${err.message}`);
-  }
-}
-
-async function saveScultaFile() {
-  if (docName === 'sans-titre' && codeEditor.value.trim()) {
-    const answer = await promptInline('Nom du fichier', 'ma-piece', 'Enregistrer');
-    if (answer === null) return;
-    docName = `${answer.replace(/\.sculta$/i, '').replace(/[^\w.-]+/g, '_') || 'sans-titre'}.sculta`;
-  }
-  const name = `${baseName()}.sculta`;
-  const payload = embedAssetsBlock(codeEditor.value);
-  downloadBlob(payload, name, EXPORT_MIME.sculta);
-  savedCode = codeEditor.value;
-  docDirty(false);
-  setStatus('ready', `Enregistré : ${name}`);
 }
 
 /** Petite boîte de dialogue non bloquante (nom de fichier…). */
@@ -1853,32 +1516,66 @@ function promptInline(title, initial, okLabel = 'OK') {
   });
 }
 
-/** Importe GLB / OBJ / STL dans les assets du moteur et ajoute la ligne `load`. */
-async function importMeshFile(file) {
-  if (!file || !engine) return;
-  setBusy(true);
-  try {
-    const name = file.name.replace(/[^\w.-]+/g, '_');
-    const bytes = new Uint8Array(await file.arrayBuffer());
-    assets.set(name, bytes);
-    assetDb.put(name, bytes);             // persiste pour brouillon / rechargement
-    if (session) session.insertAsset(name, bytes);
-    // Nouvelle pièce : identifiant unique + ligne `load("nom")`.
-    const partName = uniqueName(codeEditor.value, name.replace(/\.[^.]+$/, ''));
-    // Pas de `mat(...)` ici : il écraserait les matériaux d'origine du maillage
-    // (42 couleurs sur le kart) par une teinte unique. Le maillage garde ses
-    // couleurs ; on peut toujours ajouter un `mat(...)` à la main ensuite.
-    const line = `${partName} = load("${name}")`;
-    const code = codeEditor.value.trim() ? `${codeEditor.value.replace(/\s+$/, '')}\n\n${line}\n` : `${line}\n`;
-    setEditorCode(code);
-    await runCode();
-    inspector?.selectPart(partName, { highlightOnly: true, fromMenu: true });
-    setStatus('ready', `Maillage importé : ${name} → pièce « ${partName} »`);
-  } catch (err) {
-    showError(`Import impossible : ${err.message}`);
-  } finally {
-    setBusy(false);
-  }
+// Adaptateurs vers src/files.js
+const autosaveNow = (immediate) => files?.autosaveNow(immediate);
+const restoreDraft = () => files?.restoreDraft() ?? false;
+const loadRefsIn = (code) => files?.loadRefsIn(code) ?? [];
+const ensureAssetsFor = (code, embedded) => files?.ensureAssetsFor(code, embedded) ?? Promise.resolve([]);
+const embedAssetsBlock = (code) => files?.embedAssetsBlock(code);
+const extractEmbeddedAssets = (text) => files?.extractEmbeddedAssets(text) ?? { code: String(text || ''), embedded: {} };
+const detectDialect = (code) => files?.detectDialect(code) ?? null;
+const loadCodeDocument = (code, name, embedded) => files?.loadCodeDocument(code, name, embedded);
+const openScultaFile = (file) => files?.openScultaFile(file);
+const saveScultaFile = () => files?.saveScultaFile();
+const importMeshFile = (file) => files?.importMeshFile(file);
+const DRAFT_KEY = 'sculta.draft.v1';
+const ASSET_MARK = '# @asset:';
+const assetDb = {
+  put: (n, b) => files?.assetDb.put(n, b),
+  get: (n) => files?.assetDb.get(n),
+  getAll: () => files?.assetDb.getAll() ?? Promise.resolve([]),
+};
+
+function initFiles() {
+  files = createFiles({
+    getCode: () => codeEditor.value,
+    setEditorCode: (c) => setEditorCode(c),
+    getDocName: () => docName,
+    setDocName: (n) => { docName = n; },
+    getSavedCode: () => savedCode,
+    setSavedCode: (c) => { savedCode = c; },
+    getUnit: () => unit,
+    setUnitIfValid: (u) => {
+      if (!unitSelect || ![...unitSelect.options].some((o) => o.value === u)) return false;
+      unit = u; unitSelect.value = u; return true;
+    },
+    getDialect: () => dialect,
+    setDialect: (d) => {
+      dialect = d;
+      if (dialectSelect) dialectSelect.value = d;
+      docDirty(codeEditor.value !== savedCode);
+      return true;
+    },
+    getAssets: () => assets,
+    getEngine: () => engine,
+    getSession: () => session,
+    runCode: () => runCode(),
+    refreshOutliner: () => refreshOutliner(),
+    resetHistory: () => history?.reset(),
+    onLoadStart: () => { appliedCode = ''; dropRenderSession(); },
+    onRestored: (code) => { appliedCode = code; history?.reset(); markDirty(); },
+    onInspectorSource: (code) => inspector?.setSource(code, { keepHistory: false }),
+    onImported: (partName) => inspector?.selectPart(partName, { highlightOnly: true, fromMenu: true }),
+    uniqueName: (code, base) => uniqueName(code, base),
+    baseName: () => baseName(),
+    renderDocTitle: (dirty) => docDirty(dirty),
+    promptInline: (t, i, ok) => promptInline(t, i, ok),
+    downloadBlob: (data, name, mime) => downloadBlob(data, name, mime),
+    showError: (m) => showError(m),
+    setBusy: (b) => setBusy(b),
+    setStatus: (k, t) => setStatus(k, t),
+    EXPORT_MIME,
+  });
 }
 
 // ---------------------------------------------------------------------------
@@ -2317,6 +2014,8 @@ function startRenameSelected() {
 }
 
 function bindEvents() {
+  initExports();
+  initFiles();
   initPalette();
   btnRun.addEventListener('click', runCode);
   codeEditor.addEventListener('keydown', (e) => {
