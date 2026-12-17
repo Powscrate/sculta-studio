@@ -103,6 +103,16 @@ maillages. Un fichier `.sculta` enregistré embarque aussi ses maillages dans
 un bloc `# @asset:nom:base64` (retiré à la réouverture) : le document est
 auto-suffisant, même sur une autre machine.
 
+- **Analyse de pièce** (module `src/analysis-ui.js`) : sous les réglages, une
+  carte repliable (état mémorisé) montre ce que le moteur sait du maillage :
+  **topologie** via `session.invariants()` (étanche, orientation cohérente,
+  manifold, nombre de sommets/arêtes/faces/triangles, composantes, genre,
+  volume, surface, arêtes ouvertes ou dégénérées) et **morphologie** via
+  `session.features()` (dimensions, centre, symétrie X/Y/Z, épaisseur de paroi
+  min/médiane, plans et cylindres détectés). Le bouton *Copier le rapport*
+  place un résumé texte dans le presse-papiers. Le résultat est mis en cache
+  par (pièce, révision) et recalculé à la prochaine exécution.
+
 ### Édition de scène
 
 Depuis le panneau de droite : **créer** un objet (primitive + position +

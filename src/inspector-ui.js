@@ -18,6 +18,7 @@ import { renamePart } from './scene-edit.js';
 import { readTransform, setTransform, roundTransform } from './transform.js';
 import { findPartAssignments } from './inspector.js';
 import { unitFromCode, threeToSculta } from './axes.js';
+import { createAnalysis } from './analysis-ui.js';
 
 export function createInspector(ctx) {
   const {
@@ -25,7 +26,32 @@ export function createInspector(ctx) {
     onApply, // async (newCode) => void — réévalue le code et met à jour la preview
     onUndo,  // facultatif : () => Promise|void — annulation GLOBALE (main.js)
     status,  // (kind, text) => void
+    getSession, // () => session WASM courante (pour l'analyse)
   } = ctx;
+
+  // Carte « Analyse » (invariants + morphologie) rendue sous les réglages.
+  const analysis = createAnalysis({ getSession, status });
+  const ANALYSIS_KEY = 'sculta.analysis.open';
+  let analysisOpen = true;
+  try { analysisOpen = localStorage.getItem(ANALYSIS_KEY) !== '0'; } catch (_) {}
+  const analysisHost = document.createElement('section');
+  analysisHost.className = 'analysis-card';
+  analysisHost.id = 'inspector-analysis';
+  const analysisHead = document.createElement('button');
+  analysisHead.type = 'button';
+  analysisHead.className = 'analysis-head';
+  analysisHead.setAttribute('aria-expanded', String(analysisOpen));
+  analysisHead.innerHTML = '<span class="an-caret" aria-hidden="true">▾</span> Analyse <span class="an-hint">topologie · morphologie</span>';
+  const analysisBody = document.createElement('div');
+  analysisBody.className = 'analysis-body';
+  analysisHost.append(analysisHead, analysisBody);
+  analysisHead.addEventListener('click', () => {
+    analysisOpen = !analysisOpen;
+    analysisHost.classList.toggle('collapsed', !analysisOpen);
+    analysisHead.setAttribute('aria-expanded', String(analysisOpen));
+    try { localStorage.setItem(ANALYSIS_KEY, analysisOpen ? '1' : '0'); } catch (_) {}
+  });
+  analysisHost.classList.toggle('collapsed', !analysisOpen);
 
   const els = {
     panel: document.getElementById('inspector'),
@@ -347,6 +373,7 @@ export function createInspector(ctx) {
   // -------------------------------------------------------------------------
 
   let panelKey = null;
+  let analysisKey = null;    // dernière pièce dont la carte d'analyse a été rendue
 
   /** Signature de structure : si elle change, le DOM doit être reconstruit. */
   function structureKey(part) {
@@ -370,6 +397,7 @@ export function createInspector(ctx) {
       // DOM (sinon le curseur qu'on est en train de glisser disparaît).
       renderStats(part);
       refreshPanelValues();
+      if (analysisKey !== selected) { analysisKey = selected; renderAnalysis(); }
       return;
     }
     panelKey = key;
@@ -383,6 +411,7 @@ export function createInspector(ctx) {
     const groups = tf ? [tf, ...part.groups] : part.groups;
     if (!groups.length) {
       els.body.innerHTML = `<div class="inspector-empty">Cette pièce ne contient aucun réglage numérique simple.<br>Elle est peut-être calculée à partir d'autres pièces :<br>sélectionnez plutôt l'une de ses formes de base.</div>`;
+      renderAnalysis();
       return;
     }
     const items = [];
@@ -415,6 +444,14 @@ export function createInspector(ctx) {
       els.body.appendChild(section);
     }
     flatItems = items;
+    renderAnalysis();
+  }
+
+  /** (Re)rend la carte d'analyse de la pièce sélectionnée. */
+  function renderAnalysis() {
+    if (!analysisHost.parentElement) els.body.appendChild(analysisHost);
+    else if (els.body.lastElementChild !== analysisHost) els.body.appendChild(analysisHost);
+    analysis.render(analysisBody, selected);
   }
 
   function renderStats(part) {
@@ -869,7 +906,10 @@ export function createInspector(ctx) {
   }
 
   function afterRender(opts = {}) {
+    analysis.invalidate();
+    analysisKey = null;
     if (!selected) return;
+    if (!els.panel.hidden) renderAnalysis();
     const nodes = nodesForPart(selected);
     if (!nodes.length) { deselect(); return; }
     if (!opts.keepCamera) return;
@@ -1002,5 +1042,6 @@ export function createInspector(ctx) {
       renderPanel(true);
     },
     hideHint: hideEmptyHint,
+    refreshAnalysis: () => { analysis.invalidate(); analysisKey = null; if (selected && !els.panel.hidden) renderAnalysis(); },
   };
 }

@@ -851,6 +851,7 @@ async function runCode() {
     if (statusRev) statusRev.textContent = `Révision: ${obs.rev ?? '—'}`;
     if (statusElapsed) statusElapsed.textContent = `Temps: ${formatNumber(obs.elapsed_ms ?? 0)} ms`;
     codeUI?.clearError();
+    inspector?.refreshAnalysis?.();
     setStatus('ready', relaxed
       ? `Exécuté avec succès (${formatNumber(obs.elapsed_ms ?? 0)} ms) — maillage multi-coques accepté sans contrôle strict`
       : `Exécuté avec succès (${formatNumber(obs.elapsed_ms ?? 0)} ms)`);
@@ -2683,6 +2684,7 @@ async function main() {
     getUnit: () => unit,
     onApply: (code, opts) => applyLiveEdit(code, opts),
     onUndo: () => undo(),
+    getSession: () => session,
   });
 
   sceneUI = createSceneUI({
