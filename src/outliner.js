@@ -11,7 +11,8 @@ const ICON_EYE_OFF = '<svg viewBox="0 0 16 16" width="13" height="13" aria-hidde
 
 export function createOutliner(ctx) {
   const { listEl, countEl, filterEl, getNames, getColor, getSelected, onSelect, onFocus,
-          isHidden, onToggleVisible, onIsolate, onShowAll, overlayEl } = ctx;
+          isHidden, onToggleVisible, onIsolate, onShowAll, overlayEl,
+          isMulti, onMultiToggle, multiActions, multiEl } = ctx;
   if (!listEl) return { sync() {}, bind() {} };
 
   let filter = '';
@@ -53,11 +54,21 @@ export function createOutliner(ctx) {
       btn.append(eye);
     }
 
-    btn.addEventListener('click', () => onSelect?.(name));
+    if (isMulti?.(name)) btn.classList.add('multi');
+    btn.addEventListener('click', (e) => {
+      // Ctrl / Maj + clic : ajoute ou retire de la sélection multiple.
+      if ((e.ctrlKey || e.metaKey || e.shiftKey) && onMultiToggle) {
+        e.preventDefault();
+        onMultiToggle(name);
+        return;
+      }
+      onSelect?.(name);
+    });
     btn.addEventListener('dblclick', () => onFocus?.(name));
     btn.addEventListener('contextmenu', (e) => {
       if (!onIsolate) return;
       e.preventDefault();
+      // Clic droit sur une pièce de la sélection multiple → isole tout le groupe.
       onIsolate(name);
     });
     return btn;
@@ -93,6 +104,26 @@ export function createOutliner(ctx) {
     sync();
   }
 
+  /** Met à jour le bandeau de sélection multiple (actions groupées). */
+  function syncMulti(names) {
+    if (!multiEl) return;
+    if (!names?.length) { multiEl.hidden = true; multiEl.innerHTML = ''; return; }
+    multiEl.hidden = false;
+    const label = names.length <= 2 ? names.join(', ') : `${names[0]} +${names.length - 1}`;
+    multiEl.innerHTML = `<span class="multi-count">${names.length} sélectionnées <i>${escapeHtml(label)}</i></span>
+      <div class="multi-actions"></div>`;
+    const box = multiEl.querySelector('.multi-actions');
+    for (const a of multiActions || []) {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'multi-btn' + (a.danger ? ' danger' : '');
+      b.textContent = a.label;
+      b.title = a.title || a.label;
+      b.addEventListener('click', () => a.run(names));
+      box.appendChild(b);
+    }
+  }
+
   /** Met à jour le bandeau « N masquée(s) · Tout afficher ». */
   function syncOverlay(info) {
     if (!overlayEl) return;
@@ -108,5 +139,5 @@ export function createOutliner(ctx) {
     return String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   }
 
-  return { sync, bind, syncOverlay };
+  return { sync, bind, syncOverlay, syncMulti };
 }

@@ -25,6 +25,7 @@
         <div class="toolbar-group" role="group" aria-label="Fichier">
           <button id="btn-open" class="btn" title="Ouvrir un fichier .sculta (ou déposez-le dans la fenêtre)"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M1.8 4.2a1 1 0 0 1 1-1h3.1l1.4 1.5h5.9a1 1 0 0 1 1 1v6.6a1 1 0 0 1-1 1H2.8a1 1 0 0 1-1-1z"/></svg> Ouvrir</button>
           <button id="btn-save" class="btn" title="Enregistrer le code dans un fichier .sculta (Ctrl+S)"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 2.5h8.2l2.8 2.8v8.2h-11z"/><path d="M5 2.5v3.5h5V2.5"/><rect x="4.6" y="9" width="6.8" height="4.5"/></svg> Enregistrer</button>
+          <button id="btn-share" class="btn" title="Copier un lien partageable du modèle (code encodé dans l'URL)"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="3.5" r="1.9"/><circle cx="4" cy="8" r="1.9"/><circle cx="12" cy="12.5" r="1.9"/><path d="M5.6 7 10.4 4.5M5.6 9l4.8 2.5"/></svg> Partager</button>
           <div class="menu-wrap">
             <button id="btn-export" class="btn" title="Exporter la scène" aria-haspopup="menu" aria-expanded="false"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 2v8.2M4.8 7.2 8 10.4l3.2-3.2M2.5 13.5h11"/></svg> Exporter <span aria-hidden="true" style="font-size:10px">▾</span></button>
             <div id="export-menu" class="dropdown" role="menu" hidden>
@@ -36,6 +37,11 @@
               <button class="dropdown-item" role="menuitem" data-export="png-view">PNG vue 3D <small>haute résolution, cadrage courant</small></button>
               <button class="dropdown-item" role="menuitem" data-export="png-quad">PNG studio <small>4 vues moteur</small></button>
               <button class="dropdown-item" role="menuitem" data-export="svg">Plan SVG <small>blueprint coté</small></button>
+              <div class="dropdown-sep"></div>
+              <div class="dropdown-label">Pièce sélectionnée seulement</div>
+              <button class="dropdown-item" role="menuitem" data-export="part-stl">STL de la pièce <small>impression ciblée</small></button>
+              <button class="dropdown-item" role="menuitem" data-export="part-step">STEP de la pièce <small>CAO ciblée</small></button>
+              <button class="dropdown-item" role="menuitem" data-export="part-glb">GLB de la pièce <small>web / jeu</small></button>
               <div class="dropdown-sep"></div>
               <button class="dropdown-item" role="menuitem" data-import="1">Importer un maillage… <small>GLB / OBJ / STL → load("…")</small></button>
             </div>
@@ -62,6 +68,7 @@
           </select>
         </div>
 
+        <button id="btn-theme" class="btn btn-sm btn-ghost" title="Thème : suivre le système" aria-label="Changer de thème">◐</button>
         <button id="btn-help" class="btn btn-sm btn-ghost toolbar-help" title="Raccourcis clavier (?)" aria-label="Raccourcis clavier">?</button>
 
         <div class="toolbar-status" id="toolbar-status" role="status" aria-live="polite">
@@ -148,6 +155,7 @@
               <h3>Scène <span id="outliner-count" class="outliner-count"></span></h3>
               <input id="outliner-filter" class="outliner-filter" type="search" placeholder="Filtrer…" aria-label="Filtrer les pièces" />
             </div>
+            <div id="outliner-multi" class="outliner-multi" hidden></div>
             <div id="outliner-overlay" class="outliner-overlay" hidden></div>
             <div id="outliner-list" class="outliner-list" role="listbox" aria-label="Pièces de la scène"></div>
           </section>

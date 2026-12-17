@@ -156,6 +156,36 @@ qui reste la seule source de vérité.
 - **Glisser-déposer** : déposez un `.sculta` (l'ouvre) ou un `.glb`/`.obj`/`.stl`
   (l'importe comme pièce) directement sur la fenêtre.
 
+### Palette de commandes, thème, partage, sélection multiple
+
+- **Palette de commandes** (`Ctrl + K`, module `src/command-palette.js`) :
+  recherche floue de **toutes** les actions — exécuter, ouvrir, enregistrer,
+  importer, annuler/rétablir, vues (3D/2D, ortho, cadrage), éclairage, thème,
+  sélection / cadrage / masquage / isolation de chaque pièce, exports de la
+  scène **et de la pièce sélectionnée**, exemples, aide. `↑`/`↓` choisir,
+  `Entrée` exécuter, `Échap` fermer. Le catalogue est reconstruit à chaque
+  ouverture : les pièces affichées sont toujours à jour.
+- **Thème** (`src/theme.js`) : le bouton `◐` de la barre d'outils tourne
+  *auto (système) → clair → sombre* ; le choix est mémorisé
+  (`sculta.theme.v1`) et la vue 3D suit (fond, sol et grille se recolorent).
+  En mode auto, le changement de thème du système est suivi à chaud.
+- **Lien partageable** (`src/share-link.js`, bouton **Partager** ou palette) :
+  le code du modèle est compressé (DEFLATE + base64url) et placé dans l'ancre
+  de l'URL (`#code=…`). Rien n'est envoyé à un serveur : ouvrir le lien
+  recharge le modèle, puis l'ancre est effacée. Au-delà de ~6 000 caractères
+  d'URL, l'app prévient que certains messagers peuvent couper le lien.
+- **Démo 1 clic** : palette → « Charger la démo : Renault 4L taxi »
+  (`public/renault4l-taxi.sculta`).
+- **Export de la pièce seule** : le menu *Exporter* propose STL, STEP et GLB
+  **de la pièce sélectionnée** (`session.exportBytes(fmt, { part })`) ; nom
+  `modele-piece.ext`.
+- **Sélection multiple** (`src/multi-select.js`) : `Ctrl`/`Maj + clic` dans
+  l'outliner ajoute ou retire une pièce ; un bandeau au-dessus de la liste
+  compte la sélection et propose les actions groupées : **Masquer**,
+  **Isoler**, **Exporter STL** (un fichier par pièce), **Dupliquer**,
+  **Supprimer** (le code est réécrit, donc annulable par `Ctrl+Z`).
+  L'inspecteur continue d'éditer la pièce active (la dernière cliquée).
+
 ### Raccourcis de scène
 
 | Touche | Action |

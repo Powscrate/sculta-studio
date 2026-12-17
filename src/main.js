@@ -23,10 +23,14 @@ import { createOutliner } from './outliner.js';
 import { createLintPanel } from './lint-ui.js';
 import { createCodeEditor } from './code-editor.js';
 import { createVisibility } from './visibility.js';
+import { createTheme } from './theme.js';
+import { createCommandPalette } from './command-palette.js';
+import { createMultiSelect } from './multi-select.js';
+import { buildShareUrl, decodeCodeFromHash, clearShareHash, SHARE_WARN_LEN } from './share-link.js';
 import { readTransform, rotationMatrix } from './transform.js';
 import { findPartAssignments } from './inspector.js';
 import { metersPerUnit, unitsPerMeter, unitFromCode } from './axes.js';
-import { uniqueName } from './scene-edit.js';
+import { uniqueName, duplicatePart, deletePart } from './scene-edit.js';
 
 // URL du binaire WASM, résolue par le bundler depuis le paquet sculta-3d :
 // une seule copie dans le build (l'ancienne version en dupliquait une dans
@@ -70,6 +74,9 @@ const dropVeil     = $('drop-veil');
 const codeEditor   = $('code-editor');
 // Confort d'écriture (module dédié) : coloration, numéros, Tab/Entrée, erreur.
 let visibility   = null;  // Pièces masquées / isolées (3D : mailles, 2D : `del`)
+let theme        = null;  // Thème auto / clair / sombre
+let palette      = null;  // Palette de commandes (Ctrl+K)
+let multiSelect  = null;  // Sélection multiple de pièces (Ctrl+clic dans l'outliner)
 let codeUI = createCodeEditor({
   textarea: codeEditor,
   gutter: $('editor-gutter'),
@@ -87,6 +94,11 @@ function setEditorCode(code) {
 }
 // Visibilité des pièces : masquer / isoler, en 3D comme en 2D.
 visibility = createVisibility({ onRender: () => onVisibilityChange() });
+// Thème manuel (le bouton ◐ tourne auto → clair → sombre).
+theme = createTheme({
+  button: $('btn-theme'),
+  onChange: ({ dark }) => { applyThemeToView(dark); },
+});
 const exampleGrid  = $('example-grid');
 const outputJson   = $('output-json');
 const outputSummary= $('output-summary');
@@ -285,8 +297,10 @@ function refreshOutliner() {
     for (const n of [...visibility.hidden]) if (!names.includes(n)) { visibility.toggle(n); pruned = true; }
   }
   if (pruned) { dropRenderSession(); applyVisibility(); }
+  multiSelect?.prune();
   outliner?.sync();
   outliner?.syncOverlay?.({ hidden: visibility?.count || 0, isolated: !!visibility?.isolated, text: visibility?.describe(names) || '' });
+  outliner?.syncMulti?.(multiSelect?.get() || []);
 }
 
 // ---------------------------------------------------------------------------
@@ -354,6 +368,86 @@ function applyVisibility() {
   const selHidden = !!(sel && visibility?.isHidden(sel));
   inspector?.setOutlineVisible?.(!selHidden);
   gizmo?.sync();
+}
+
+/**
+ * Sélection multiple (Ctrl/Maj + clic dans l'outliner) : actions groupées.
+ * L'inspecteur garde la pièce active ; le bandeau de l'outliner propose
+ * masquer / isoler / dupliquer / supprimer / exporter le groupe.
+ */
+function initMultiSelect() {
+  multiSelect = createMultiSelect({
+    getNames: () => scenePartNames(),
+    onChange: (names) => {
+      refreshOutliner();
+      outliner?.syncMulti?.(names);
+      if (names.length) setStatus('ready', `${names.length} pièces sélectionnées — actions groupées dans le bandeau Scène`);
+    },
+  });
+}
+
+function bulkHide(names) {
+  const allHidden = names.every((n) => visibility.isHidden(n));
+  for (const n of names) {
+    if (allHidden) { if (visibility.isHidden(n)) visibility.toggle(n); }
+    else if (!visibility.isHidden(n)) visibility.toggle(n);
+  }
+  setStatus('ready', allHidden ? `${names.length} pièces affichées` : `${names.length} pièces masquées`);
+}
+
+function bulkDuplicate(names) {
+  let code = codeEditor.value;
+  let last = null;
+  try {
+    for (const name of names) {
+      const res = duplicatePart(code, name, [20, 0, 0]);
+      code = res.code;
+      last = res.name;
+    }
+  } catch (err) { showError(err.message); return; }
+  setEditorCode(code);
+  docDirty(true);
+  runCode().then(() => {
+    multiSelect?.clear();
+    if (last) inspector?.selectPart(last, { highlightOnly: true });
+    setStatus('ready', `${names.length} pièce${names.length > 1 ? 's' : ''} dupliquée${names.length > 1 ? 's' : ''}`);
+  });
+}
+
+function bulkDelete(names) {
+  let code = codeEditor.value;
+  try {
+    for (const name of names) code = deletePart(code, name).code;
+  } catch (err) { showError(err.message); return; }
+  setEditorCode(code);
+  docDirty(true);
+  multiSelect?.clear();
+  if (inspector?.getSelected() && names.includes(inspector.getSelected())) inspector.deselect();
+  runCode().then(() => setStatus('ready', `${names.length} pièce${names.length > 1 ? 's' : ''} supprimée${names.length > 1 ? 's' : ''}`));
+}
+
+function bulkExportStl(names) {
+  if (!session) return;
+  setBusy(true);
+  try {
+    // Un STL par pièce : on les télécharge l'un après l'autre.
+    for (const name of names) {
+      const out = session.exportBytes('stl', { part: name });
+      const safe = String(name).replace(/[^\w.-]+/g, '_');
+      downloadBlob(out, `${baseName()}-${safe}.stl`, EXPORT_MIME.stl);
+    }
+    setStatus('ready', `${names.length} STL exporté${names.length > 1 ? 's' : ''}`);
+  } catch (err) {
+    showError(`Export groupé échoué : ${err.message}`);
+  } finally {
+    setBusy(false);
+  }
+}
+
+function bulkIsolate(names) {
+  const all = scenePartNames();
+  const on = visibility.isolate(names, all);
+  setStatus('ready', on ? `Isolé : ${names.join(', ')}` : 'Isolation désactivée');
 }
 
 function onVisibilityChange() {
@@ -1094,13 +1188,31 @@ function acquireWebGLContext(canvas) {
   return null;
 }
 
+/** Recolore fond, sol et grille de la vue 3D selon le thème (clair / sombre). */
+function applyThemeToView(dark) {
+  // Appelé par le bouton ◐, après initThree() : `scene` existe.
+  if (scene) {
+    scene.background = new THREE.Color(dark ? 0x0b0d14 : 0xe9e6ef);
+    scene.fog = null;
+  }
+  helpersGroup?.children.forEach((child) => {
+    if (child.isMesh && child.material && child.material.color) {
+      child.material.color.set(dark ? 0x0e1119 : 0xf2eff6);
+    } else if (child.isLineSegments && child.material && child.material.color && child.userData.gridColors) {
+      const [c1, c2] = child.userData.gridColors;
+      child.material.color.set(dark ? c2 : 0xc9c3d6);
+    }
+  });
+  renderer?.render(scene, camera);
+}
+
 function initThree() {
   const wrap = previewWrap;
   const width = Math.max(wrap.clientWidth, 1);
   const height = Math.max(wrap.clientHeight, 1);
 
   scene = new THREE.Scene();
-  scene.background = new THREE.Color(0x0b0d14);
+  scene.background = new THREE.Color(theme?.isDark?.() === false ? 0xe9e6ef : 0x0b0d14);
 
   // Deux caméras, une seule active : perspective (45°, comme avant) ou
   // orthographique (vues alignées « à la Blender »). `camera` pointe toujours
@@ -1608,7 +1720,7 @@ function buildHelpers(box) {
   const plane = new THREE.Mesh(
     new THREE.PlaneGeometry(planeSize, planeSize),
     new THREE.MeshStandardMaterial({
-      color: 0x0e1119,
+      color: theme?.isDark?.() === false ? 0xf2eff6 : 0x0e1119,
       roughness: 1.0,
       metalness: 0.0,
       side: THREE.DoubleSide,
@@ -1619,7 +1731,9 @@ function buildHelpers(box) {
   helpersGroup.add(plane);
 
   // Grille fine, presque invisible, alignée sur la base du modèle
-  const grid = new THREE.GridHelper(planeSize, 20, 0x2a3150, 0x171c2a);
+  const gridDark = theme?.isDark?.() !== false;
+  const grid = new THREE.GridHelper(planeSize, 20, gridDark ? 0x2a3150 : 0xc9c3d6, gridDark ? 0x171c2a : 0xd8d2e3);
+  grid.userData.gridColors = [0x2a3150, 0x171c2a];
   grid.position.set(center.x, box.min.y + maxDim * 0.0004, center.z);
   grid.material.opacity = 0.7;
   grid.material.transparent = true;
@@ -1778,6 +1892,26 @@ async function exportFormat(format) {
   }
   if (!currentMesh || !session) {
     showError('Aucune scène à exporter : exécutez d\'abord du code.');
+    return;
+  }
+  // Export de la pièce sélectionnée seule : `part-<format>`.
+  const partMatch = /^part-(stl|step|glb|obj)$/.exec(format);
+  if (partMatch) {
+    const partName = inspector?.getSelected();
+    if (!partName) { showError('Sélectionnez d’abord une pièce (dans la vue ou l’outliner).'); return; }
+    setBusy(true);
+    try {
+      const ext = partMatch[1];
+      const out = session.exportBytes(ext, { part: partName });
+      const safe = String(partName).replace(/[^\w.-]+/g, '_');
+      const filename = `${baseName()}-${safe}.${ext}`;
+      downloadBlob(out, filename, EXPORT_MIME[ext] || 'application/octet-stream');
+      setStatus('ready', `Exporté (pièce « ${partName} ») : ${filename}`);
+    } catch (err) {
+      showError(`Export de la pièce échoué : ${err.message}`);
+    } finally {
+      setBusy(false);
+    }
     return;
   }
   setBusy(true);
@@ -2364,6 +2498,7 @@ const HELP_GROUPS = [
     ['Ctrl + Entrée', 'Exécuter le code'],
     ['Ctrl + S', 'Enregistrer (.sculta)'],
     ['Ctrl + O', 'Ouvrir un fichier'],
+    ['Ctrl + K', 'Palette de commandes (actions, pièces, exemples)'],
     ['Glisser-déposer', 'Fichier .sculta ou maillage'],
     ['?', 'Cette aide'],
   ]],
@@ -2402,6 +2537,113 @@ function openHelpModal() {
 
 function closeHelpModal() { $('modal-help')?.close(); }
 
+/** Copie un lien partageable (code du modèle encodé dans l'URL) dans le presse-papiers. */
+async function shareCurrentModel() {
+  try {
+    const url = await buildShareUrl(codeEditor.value);
+    await navigator.clipboard.writeText(url);
+    if (url.length > SHARE_WARN_LEN) {
+      setStatus('info', `Lien copié (${url.length} car.) — très long : certains messagers le couperont`);
+    } else {
+      setStatus('ready', `Lien partageable copié (${url.length} car.)`);
+    }
+    return url;
+  } catch (err) {
+    showError(`Lien impossible : ${err.message}`);
+    return null;
+  }
+}
+
+/** Démo 1 clic : charge le modèle Renault 4L taxi livré avec l'app. */
+async function loadDemoModel() {
+  if (!engine) { setStatus('info', 'Le moteur n’est pas encore prêt.'); return; }
+  setBusy(true);
+  try {
+    const res = await fetch(`${import.meta.env.BASE_URL}renault4l-taxi.sculta`);
+    if (!res.ok) throw new Error(`fichier introuvable (${res.status})`);
+    const code = await res.text();
+    await loadCodeDocument(code, 'renault4l-taxi.sculta');
+    setStatus('ready', 'Démo chargée : Renault 4L taxi');
+  } catch (err) {
+    showError(`Démo indisponible : ${err.message}`);
+  } finally {
+    setBusy(false);
+  }
+}
+
+/**
+ * Catalogue de la palette de commandes (Ctrl+K). On le reconstruit à chaque
+ * ouverture : les pièces et l'état de sélection sont donc toujours à jour.
+ */
+function buildPaletteCommands() {
+  const cmds = [];
+  const add = (group, icon, label, run, hint = '', keywords = '') => cmds.push({ group, icon, label, run, hint, keywords });
+  const selected = inspector?.getSelected?.() || null;
+
+  add('Exécution', '▶', 'Exécuter le code', () => runCode(), 'Ctrl+Entrée', 'run execute evaluer');
+  add('Exécution', '✧', 'Analyser l’assemblage (contrôle)', () => { setConsoleTab('lint'); lintPanel?.refresh(true); }, 'lint');
+  add('Fichier', '⌂', 'Ouvrir un fichier .sculta…', () => fileOpen?.click(), 'Ctrl+O', 'open charger');
+  add('Fichier', '⤓', 'Enregistrer (.sculta)', () => saveScultaFile(), 'Ctrl+S', 'save');
+  add('Fichier', '⧉', 'Copier un lien partageable du modèle', () => shareCurrentModel(), 'share url lien', 'partager partage share url link lien');
+  add('Fichier', '⇪', 'Importer un maillage (GLB/OBJ/STL)…', () => $('file-import')?.click(), 'load import');
+  add('Fichier', '⌫', 'Vider l’éditeur', () => { setEditorCode(''); codeEditor.focus(); docDirty(true); }, 'clear');
+  add('Fichier', '◈', 'Charger la démo : Renault 4L taxi', () => loadDemoModel(), 'demo exemple renault 4l', 'demo renault vehicule');
+  add('Fichier', '⊗', 'Réinitialiser la session', () => resetSession(), 'reset');
+  add('Édition', '↩', 'Annuler', () => undo(), 'Ctrl+Z', 'undo');
+  add('Édition', '↪', 'Rétablir', () => redo(), 'Ctrl+Y', 'redo');
+  add('Édition', '⧉', 'Copier la sortie', () => $('btn-copy-output')?.click(), 'clipboard');
+  add('Vues', '⊞', 'Basculer 3D temps réel ⇄ planche 2D', () => toggleView2D(), 'Maj+4', '2d 3d multivues');
+  add('Vues', '◈', 'Perspective ⇄ orthographique', () => (is2D() ? toggleMultiViewMode() : viewNav?.toggleProjection()), '5', 'ortho persp');
+  add('Vues', '⤢', 'Ajuster tout le modèle', () => fitCameraToMesh(), 'Origine');
+  if (selected) add('Vues', '⌕', `Cadrer « ${selected} »`, () => frameSelection(), 'point', 'frame focus');
+  add('Vues', '↻', 'Rotation automatique', () => btnOrbit?.click(), 'orbit');
+  add('Vues', '⋔', 'Fil de fer', () => btnWireframe?.click(), 'wireframe');
+  add('Vues', '☀', 'Panneau d’éclairage', () => lightPanel?.toggle?.(), 'light lumiere');
+  add('Vues', '☀', `Thème : ${theme?.label || 'auto'} (changer)`, () => { const m = theme.cycle(); setStatus('ready', `Thème : ${theme.label}`); }, 'dark light clair sombre');
+
+  // Pièces : sélection, cadrage, visibilité, isolation
+  for (const name of scenePartNames()) {
+    add('Pièces', '◈', `Sélectionner « ${name} »`, () => inspector.selectPart(name, { highlightOnly: true }));
+    add('Pièces', '◎', `Cadrer « ${name} »`, () => { inspector.selectPart(name, { highlightOnly: true }); frameSelection(); });
+    add('Pièces', '◉', `${visibility.isHidden(name) ? 'Afficher' : 'Masquer'} « ${name} »`, () => togglePartVisibility(name), 'hide show visibilite');
+    add('Pièces', '◎', `Isoler « ${name} »`, () => isolatePart(name), 'solo');
+  }
+  if (visibility.count) add('Pièces', '◉', 'Tout afficher (Maj+H)', () => { visibility.showAll(); setStatus('ready', 'Toutes les pièces sont affichées'); });
+
+  // Exports de la scène
+  for (const [fmt, label] of [['glb', 'GLB'], ['stl', 'STL'], ['step', 'STEP'], ['obj', 'OBJ'], ['3mf', '3MF'], ['svg', 'Plan SVG'], ['png-quad', 'PNG studio (4 vues)'], ['png-view', 'PNG vue courante']]) {
+    add('Exporter', '⤓', `Exporter la scène — ${label}`, () => exportFormat(fmt), fmt, 'export download');
+  }
+  if (selected) {
+    for (const [fmt, label] of [['stl', 'STL'], ['step', 'STEP'], ['glb', 'GLB'], ['obj', 'OBJ']]) {
+      add('Exporter', '⤓', `Exporter « ${selected} » — ${label}`, () => exportFormat(`part-${fmt}`), fmt, 'piece partie part');
+    }
+  }
+
+  // Exemples
+  for (const ex of EXAMPLES) {
+    add('Exemples', '✦', `Insérer l’exemple « ${ex.title} »`, () => insertExample(ex), ex.desc, 'exemple');
+  }
+
+  add('Aide', '?', 'Aide et raccourcis clavier', () => openHelpModal(), '?', 'help raccourci');
+  add('Aide', '▤', 'Référence du langage (Spéc)', () => btnSpec?.click(), 'spec langage');
+  return cmds;
+}
+
+/** Charge un exemple dans l'éditeur (comme la grille d'exemples) puis l'exécute. */
+function insertExample(ex) {
+  setEditorCode(ex.code);
+  codeEditor.focus();
+  docDirty(true);
+  if (engine) runCode();
+}
+
+function initPalette() {
+  palette = createCommandPalette({
+    getCommands: () => buildPaletteCommands(),
+  });
+}
+
 /** Toutes les commandes clavier de l'application, sauf pendant une saisie. */
 function bindShortcuts() {
   document.addEventListener('keydown', (e) => {
@@ -2417,6 +2659,7 @@ function bindShortcuts() {
     if (mod && !e.altKey) {
       const k = e.key.toLowerCase();
       if (k === 'enter') { e.preventDefault(); runCode(); return; }
+      if (k === 'k') { e.preventDefault(); palette?.toggle(inField && t?.value?.trim() ? t.value.trim() : ''); return; }
       if (k === 's') { e.preventDefault(); saveScultaFile(); return; }
       if (k === 'o') { e.preventDefault(); fileOpen?.click(); return; }
       if (openDialog) return;
@@ -2459,6 +2702,7 @@ function startRenameSelected() {
 }
 
 function bindEvents() {
+  initPalette();
   btnRun.addEventListener('click', runCode);
   codeEditor.addEventListener('keydown', (e) => {
     if (e.ctrlKey && e.key === 'Enter') {
@@ -2477,6 +2721,7 @@ function bindEvents() {
   // --- Fichier
   btnOpen?.addEventListener('click', () => fileOpen?.click());
   btnSave?.addEventListener('click', saveScultaFile);
+  $('btn-share')?.addEventListener('click', shareCurrentModel);
   fileOpen?.addEventListener('change', async () => {
     const f = fileOpen.files?.[0];
     fileOpen.value = '';
@@ -2763,14 +3008,25 @@ async function main() {
     },
     getColor: (name) => partMaterialColor(name),
     getSelected: () => inspector.getSelected(),
-    onSelect: (name) => inspector.selectPart(name, { highlightOnly: true }),
+    onSelect: (name) => { multiSelect?.clear(); inspector.selectPart(name, { highlightOnly: true }); },
     onFocus: (name) => { inspector.selectPart(name, { highlightOnly: true }); frameSelection(); },
     isHidden: (name) => visibility.isHidden(name),
     onToggleVisible: (name) => togglePartVisibility(name),
     onIsolate: (name) => isolatePart(name),
     onShowAll: () => { visibility.showAll(); setStatus('ready', 'Toutes les pièces sont affichées'); },
     overlayEl: $('outliner-overlay'),
+    isMulti: (name) => !!multiSelect?.has(name),
+    onMultiToggle: (name) => multiSelect?.toggle(name),
+    multiEl: $('outliner-multi'),
+    multiActions: [
+      { label: 'Masquer', title: 'Masquer / afficher les pièces sélectionnées', run: bulkHide },
+      { label: 'Isoler', title: 'N’afficher que la sélection', run: bulkIsolate },
+      { label: 'Exporter STL', title: 'Un STL par pièce', run: bulkExportStl },
+      { label: 'Dupliquer', title: 'Créer une copie de chaque pièce', run: bulkDuplicate },
+      { label: 'Supprimer', title: 'Supprimer les pièces sélectionnées du code', run: bulkDelete, danger: true },
+    ],
   });
+  initMultiSelect();
   lintPanel = createLintPanel({
     viewEl: lintView,
     getCode: () => appliedCode,
@@ -2858,10 +3114,21 @@ async function main() {
   // AVANT d'exécuter le brouillon (sinon `load("…")` échoue).
   for (const [n, b] of await assetDb.getAll()) assets.set(n, b);
   const hadDraft = restoreDraft();
+  // Lien partageable (#code=…) : prioritaire sur le brouillon local.
+  let shared = null;
+  try { shared = await decodeCodeFromHash(); } catch (_) {}
   inspector?.setSource(codeEditor.value);
   sceneUI?.bind();
   refreshOutliner();
-  if (hadDraft && codeEditor.value.trim() && engine) {
+  if (shared && engine) {
+    clearShareHash();
+    setEditorCode(shared);
+    docDirty(true);
+    const missing = await ensureAssetsFor(shared);
+    await runCode();
+    if (missing.length) setStatus('error', `Lien partagé — maillage introuvable : ${missing.join(', ')}`);
+    else setStatus('ready', 'Modèle chargé depuis un lien partagé');
+  } else if (hadDraft && codeEditor.value.trim() && engine) {
     const missing = await ensureAssetsFor(codeEditor.value);
     await runCode();
     if (missing.length) {
