@@ -59,6 +59,20 @@ il n'y a **ni Rust ni toolchain à installer** côté utilisateur.
 5. **📖 Spéc** affiche la référence complète du langage (primitives, opérateurs, unités).
 6. **↩ Annuler** (`Ctrl+Z`) restaure le code **et** le cadrage caméra ; **🗑 Reset** réinitialise la session.
 
+Confort d'écriture (module `src/code-editor.js`) :
+
+- **coloration syntaxique** (commentaires, chaînes, nombres, appels, argument nommé, `|`) ;
+- **numéros de ligne** dans une gouttière à gauche ;
+- **indentation automatique** : `Entrée` après un `|` ou dans une parenthèse
+  ouverte ajoute 2 espaces, `Entrée` après une ligne de continuation (`  | …`)
+  revient au niveau de la pièce ; `Tab` indente (2 espaces, complète au taquet)
+  et `Maj+Tab` désindente la ligne ou toute la sélection ; `Échap` libère Tab
+  pour la navigation clavier. L'indentation n'utilise que des espaces et passe
+  par `setRangeText`, donc **`Ctrl+Z` reste natif** ;
+- **ligne d'erreur** : quand le moteur répond `line N: …`, la ligne N passe en
+  rouge dans la gouttière, est surlignée dans le texte et défile à l'écran ;
+  la première exécution réussie efface le marquage.
+
 ### Inspecteur — éditer sans coder
 
 Cliquez une pièce dans la vue 3D : l'inspecteur liste ses paramètres

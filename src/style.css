@@ -462,6 +462,11 @@ body.resizing-col * { pointer-events: none; }
 /* ==========================================================================
    Code editor (grand, avec scroll)
    ========================================================================== */
+/* Éditeur : gouttière de numéros + couche colorée DERRIÈRE un textarea
+   transparent. Les trois partagent exactement police, taille, interligne,
+   marges et tabulation → l'alignement est parfait au pixel. */
+:root { --ed-pad: 14px; --ed-gutter: 44px; --ed-lh: 1.6; --ed-fs: 13px; }
+
 .code-wrap {
   flex: 1 1 0;
   min-height: 0;
@@ -471,6 +476,68 @@ body.resizing-col * { pointer-events: none; }
   overflow: hidden;
   margin: 10px 12px 0;
   border-radius: 8px;
+  tab-size: 2;
+}
+
+.editor-gutter {
+  position: absolute;
+  top: 0; left: 0; bottom: 0;
+  width: var(--ed-gutter);
+  padding: var(--ed-pad) 0 22px;
+  overflow: hidden;
+  text-align: right;
+  font-family: var(--mono);
+  font-size: var(--ed-fs);
+  line-height: var(--ed-lh);
+  color: var(--text-muted);
+  background: color-mix(in srgb, var(--code-bg) 86%, var(--border));
+  border-right: 1px solid var(--border);
+  user-select: none;
+  pointer-events: none;
+  box-sizing: border-box;
+  white-space: pre;
+}
+.editor-gutter .ln { display: block; padding-right: 8px; font-variant-numeric: tabular-nums; }
+.editor-gutter .ln.err { color: #fff; background: var(--danger); font-weight: 700; }
+
+.editor-hl {
+  position: absolute;
+  inset: 0;
+  margin: 0;
+  padding: var(--ed-pad) var(--ed-pad) 22px calc(var(--ed-gutter) + var(--ed-pad));
+  overflow: hidden;
+  font-family: var(--mono);
+  font-size: var(--ed-fs);
+  line-height: var(--ed-lh);
+  color: var(--text);
+  white-space: pre;
+  pointer-events: none;
+  box-sizing: border-box;
+  will-change: transform;
+}
+.editor-hl .tk-c { color: #6b7387; font-style: italic; }
+.editor-hl .tk-s { color: #8fd18a; }
+.editor-hl .tk-n { color: #f0b36a; }
+.editor-hl .tk-f { color: #8fb7ff; }
+.editor-hl .tk-k { color: #c79bff; font-weight: 600; }
+.editor-hl .tk-v { color: #e8eaf2; }
+.editor-hl .tk-o { color: var(--text-dim); }
+.editor-hl .tk-p { color: #f0809a; font-weight: 700; }
+.editor-hl .hl-err {
+  display: inline-block;
+  min-width: 100%;
+  background: color-mix(in srgb, var(--danger) 16%, transparent);
+  box-shadow: inset 3px 0 0 var(--danger);
+  border-radius: 2px;
+}
+@media (prefers-color-scheme: light) {
+  .editor-hl .tk-c { color: #8a8699; }
+  .editor-hl .tk-s { color: #1c7a2e; }
+  .editor-hl .tk-n { color: #b25500; }
+  .editor-hl .tk-f { color: #1e56c9; }
+  .editor-hl .tk-k { color: #6b3fd4; }
+  .editor-hl .tk-v { color: #1a1823; }
+  .editor-hl .tk-p { color: #c2185b; }
 }
 
 #code-editor {
@@ -478,38 +545,28 @@ body.resizing-col * { pointer-events: none; }
   inset: 0;
   width: 100%;
   height: 100%;
-  padding: 14px 14px 22px;   /* marge basse : la dernière ligne n'est jamais coupée par le bord */
+  padding: var(--ed-pad) var(--ed-pad) 22px calc(var(--ed-gutter) + var(--ed-pad));
   background: transparent;
   border: none;
-  color: var(--text);
+  color: transparent;             /* le texte visible est la couche colorée */
+  -webkit-text-fill-color: transparent;
+  caret-color: var(--text);       /* le curseur, lui, reste visible */
   font-family: var(--mono);
-  font-size: 13px;
-  line-height: 1.6;
+  font-size: var(--ed-fs);
+  line-height: var(--ed-lh);
   resize: none;
   outline: none;
   overflow: auto;
   display: block;
   box-sizing: border-box;
+  tab-size: 2;
+  white-space: pre;
 }
-
-#code-editor {
-  flex: 1;
-  min-height: 0;   /* laisser le flex dimensionner : sinon le textarea déborde sur l'astuce */
-  height: 100%;
-  padding: 16px;
-  background: transparent;
-  border: none;
-  color: var(--text);
-  font-family: var(--mono);
-  font-size: 13px;
-  line-height: 1.6;
-  resize: none;
-  outline: none;
-  overflow: auto;
-  display: block;
+#code-editor::selection { background: color-mix(in srgb, var(--accent) 38%, transparent); }
+#code-editor::placeholder {
+  color: var(--text-muted);
+  -webkit-text-fill-color: var(--text-muted);
 }
-
-#code-editor::placeholder { color: #4b4f5e; }
 
 .editor-hint {
   padding: 7px 14px;

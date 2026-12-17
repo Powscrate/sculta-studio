@@ -91,7 +91,9 @@
                 <button id="btn-clear-editor" class="btn btn-sm btn-secondary" title="Vider">Vider</button>
               </div>
             </div>
-            <div class="code-wrap">
+            <div class="code-wrap" id="code-wrap">
+              <div id="editor-gutter" class="editor-gutter" aria-hidden="true"></div>
+              <pre id="editor-hl" class="editor-hl" aria-hidden="true"></pre>
               <textarea id="code-editor" spellcheck="false" wrap="off"
                 aria-label="Éditeur de code Sculta-Pipe" placeholder="# Écrivez votre code Sculta-Pipe ici&#10;# Exemple : cube = box(30, 30, 30, z0=0) | bevel(vertical, 2)"></textarea>
             </div>

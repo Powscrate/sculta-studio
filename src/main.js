@@ -21,6 +21,7 @@ import { createViewNav } from './view-nav.js';
 import { createHistory } from './history.js';
 import { createOutliner } from './outliner.js';
 import { createLintPanel } from './lint-ui.js';
+import { createCodeEditor } from './code-editor.js';
 import { readTransform, rotationMatrix } from './transform.js';
 import { findPartAssignments } from './inspector.js';
 import { metersPerUnit, unitsPerMeter, unitFromCode } from './axes.js';
@@ -66,6 +67,22 @@ const brandFile    = $('brand-file');
 const dropVeil     = $('drop-veil');
 
 const codeEditor   = $('code-editor');
+// Confort d'écriture (module dédié) : coloration, numéros, Tab/Entrée, erreur.
+let codeUI = createCodeEditor({
+  textarea: codeEditor,
+  gutter: $('editor-gutter'),
+  highlight: $('editor-hl'),
+  wrap: $('code-wrap'),
+  onInput: () => { codeUI?.sync(); },
+});
+/** Toute écriture programmatique du code passe par ici (coloration synchro). */
+function setEditorCode(code) {
+  codeEditor.value = code;
+  codeEditor.scrollTop = 0;
+  codeEditor.scrollLeft = 0;
+  codeUI?.clearError();
+  codeUI?.sync();
+}
 const exampleGrid  = $('example-grid');
 const outputJson   = $('output-json');
 const outputSummary= $('output-summary');
@@ -347,7 +364,7 @@ function frameSelection() {
 async function applyHistoryEntry(entry, label) {
   if (!entry) return false;
   const code = entry.code;
-  codeEditor.value = code;
+  setEditorCode(code);
   inspector?.setSource(code, { keepHistory: true });
   setStatus('loading', label === 'redo' ? 'Rétablissement…' : 'Annulation…');
   // Retour à un état vide (avant la toute première exécution) : la scène
@@ -545,6 +562,10 @@ function showError(message) {
   const pretty = condenseError(message);
   setStatus('error', pretty.split('\n')[0].slice(0, 120));
   if (outputJson) outputJson.textContent = `Erreur\n${pretty}`;
+  // Le moteur numérote la ligne fautive (« line 2: … ») : on la surligne dans
+  // l'éditeur et on l'amène à l'écran pour la montrer tout de suite.
+  const m = /\bline\s+(\d+)\b/i.exec(String(message || ''));
+  if (m) codeUI?.markErrorLine(Number(m[1]));
   console.error(message);
 }
 
@@ -711,6 +732,7 @@ async function runCode() {
     showOutput(buildObservationText(obs, unit));
     if (statusRev) statusRev.textContent = `Révision: ${obs.rev ?? '—'}`;
     if (statusElapsed) statusElapsed.textContent = `Temps: ${formatNumber(obs.elapsed_ms ?? 0)} ms`;
+    codeUI?.clearError();
     setStatus('ready', relaxed
       ? `Exécuté avec succès (${formatNumber(obs.elapsed_ms ?? 0)} ms) — maillage multi-coques accepté sans contrôle strict`
       : `Exécuté avec succès (${formatNumber(obs.elapsed_ms ?? 0)} ms)`);
@@ -1836,7 +1858,7 @@ function extractEmbeddedAssets(text) {
 function restoreDraft() {
   const d = readDraft();
   if (!d || typeof d.code !== 'string' || !d.code.trim()) return false;
-  codeEditor.value = d.code;
+  setEditorCode(d.code);
   if (d.docName) docName = d.docName;
   if (d.unit && unitSelect && [...unitSelect.options].some((o) => o.value === d.unit)) {
     unit = d.unit; unitSelect.value = d.unit;
@@ -1878,7 +1900,7 @@ function detectDialect(code) {
 
 async function loadCodeDocument(code, name, embedded = null) {
   docName = name || 'sans-titre';
-  codeEditor.value = code;
+  setEditorCode(code);
   appliedCode = '';
   history?.reset();
   if (inspector) inspector.setSource(code, { keepHistory: false });
@@ -1975,7 +1997,7 @@ async function importMeshFile(file) {
     // couleurs ; on peut toujours ajouter un `mat(...)` à la main ensuite.
     const line = `${partName} = load("${name}")`;
     const code = codeEditor.value.trim() ? `${codeEditor.value.replace(/\s+$/, '')}\n\n${line}\n` : `${line}\n`;
-    codeEditor.value = code;
+    setEditorCode(code);
     await runCode();
     inspector?.selectPart(partName, { highlightOnly: true, fromMenu: true });
     setStatus('ready', `Maillage importé : ${name} → pièce « ${partName} »`);
@@ -2021,7 +2043,7 @@ async function resetSession() {
     session.setUnit(unit);
     // Session neuve : les maillages importés doivent y être réenregistrés.
     for (const [name, bytes] of assets) { try { session.insertAsset(name, bytes); } catch (_) {} }
-    codeEditor.value = '';
+    setEditorCode('');
     if (outputJson) outputJson.textContent = '{} — session réinitialisée';
     // La sélection ne doit pas survivre à la disparition du modèle.
     inspector?.deselect();
@@ -2062,7 +2084,7 @@ function renderExamples() {
     `;
     btn.title = 'Insérer cet exemple dans l’éditeur';
     btn.addEventListener('click', () => {
-      codeEditor.value = ex.code;
+      setEditorCode(ex.code);
       codeEditor.focus();
       updateSelectionHint();
       docDirty(true);
@@ -2203,6 +2225,12 @@ const HELP_GROUPS = [
     ['F2 ou double-clic sur le nom', 'Renommer'],
     ['Clic dans la vue 3D', 'Sélectionner une pièce'],
   ]],
+  ['Écrire du code', [
+    ['Tab / Maj + Tab', 'Indenter / désindenter (ligne ou sélection)'],
+    ['Entrée', 'Indentation auto après « | » ou parenthèse ouverte'],
+    ['Échap dans l’éditeur', 'Libérer le clavier (Tab sort du champ)'],
+    ['Erreur signalée', 'La ligne fautive passe en rouge et défile à l’écran'],
+  ]],
   ['Historique & fichiers', [
     ['Ctrl + Z · Ctrl + Maj + Z · Ctrl + Y', 'Annuler · Rétablir'],
     ['Ctrl + Entrée', 'Exécuter le code'],
@@ -2306,7 +2334,7 @@ function bindEvents() {
   codeEditor.addEventListener('input', () => { docDirty(true); autosaveNow(); });
 
   btnClear.addEventListener('click', () => {
-    codeEditor.value = '';
+    setEditorCode('');
     codeEditor.focus();
     docDirty(true);
   });
@@ -2423,7 +2451,7 @@ function bindEvents() {
     // « Insérer un exemple » mais ne faisait rien.
     const sample = 'exemple = box(30, 30, 30, z0=0)\n  | mat("exemple_mat", color=(0.55, 0.68, 0.85), roughness=0.4)';
     const cur = codeEditor.value.replace(/\s+$/, '');
-    codeEditor.value = cur ? `${cur}\n\n${sample}\n` : `${sample}\n`;
+    setEditorCode(cur ? `${cur}\n\n${sample}\n` : `${sample}\n`);
     codeEditor.focus();
     docDirty(true);
     modalSpec.close();
