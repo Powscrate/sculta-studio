@@ -2123,6 +2123,53 @@ body.gizmo-dragging .preview-canvas { cursor: grabbing !important; }
 .outliner-row.active { background: var(--accent-bg); color: var(--accent); font-weight: 600; }
 .outliner-swatch { width: 9px; height: 9px; border-radius: 3px; flex-shrink: 0; border: 1px solid rgba(255,255,255,0.15); }
 .outliner-name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* Œil de visibilité : discret, révélé au survol / focus / si masqué. */
+.outliner-eye {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  flex-shrink: 0;
+  border-radius: 4px;
+  color: var(--text-muted);
+  opacity: 0;
+  transition: opacity 0.12s, background 0.12s, color 0.12s;
+}
+.outliner-row:hover .outliner-eye,
+.outliner-row:focus-visible .outliner-eye,
+.outliner-row.is-hidden .outliner-eye { opacity: 1; }
+.outliner-eye:hover { background: var(--surface-hover); color: var(--text); }
+.outliner-row.is-hidden .outliner-name { opacity: 0.42; text-decoration: line-through; text-decoration-color: var(--text-muted); }
+.outliner-row.is-hidden .outliner-swatch { opacity: 0.35; }
+.outliner-row.is-hidden .outliner-eye { color: var(--text-muted); }
+/* Bandeau « N masquée(s) · Tout afficher » au-dessus de la liste. */
+.outliner-overlay {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin: 0 8px 4px;
+  padding: 5px 8px;
+  border: 1px solid color-mix(in srgb, var(--accent) 40%, var(--border));
+  border-radius: 6px;
+  background: var(--accent-bg);
+  font-size: 11px;
+  color: var(--text-dim);
+}
+.outliner-overlay[hidden] { display: none; }
+.outliner-overlay span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.outliner-showall {
+  flex-shrink: 0;
+  padding: 2px 7px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--surface);
+  color: var(--text);
+  font-size: 10.5px;
+  cursor: pointer;
+}
+.outliner-showall:hover { border-color: var(--border-focus); color: var(--accent); }
 .outliner-empty { padding: 10px 8px; font-size: 11.5px; color: var(--text-dim); text-align: center; line-height: 1.5; }
 .outliner-empty span { color: var(--text-muted); font-size: 10.5px; }
 

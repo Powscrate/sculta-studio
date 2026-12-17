@@ -130,6 +130,15 @@ qui reste la seule source de vérité.
 
 - **Outliner** (colonne droite) : liste des pièces avec pastille de couleur ;
   clic = sélection, double-clic = cadrer, champ **Filtrer** pour chercher.
+- **Visibilité et isolation** (module `src/visibility.js`) : l'**œil** au bout
+  de chaque ligne masque la pièce (`H` pour la sélection, `Maj + H` pour **tout
+  afficher**). Le **clic droit** sur une ligne (ou `/`) **isole** la pièce : un
+  second appui restaure l'état précédent. Un bandeau dans l'outliner rappelle
+  « N masquée(s) » et propose *Tout afficher*. En 3D, les mailles de la pièce
+  sont simplement coupées (poignées et liseré masqués aussi) ; en planche 2D,
+  le moteur n'a pas de notion de visibilité, alors l'image est reprise **dans
+  une session jetable** où les pièces masquées sont supprimées par
+  `del("nom")` — la session de travail et le code ne sont jamais modifiés.
 - **Annuler / Rétablir** (`Ctrl+Z` / `Ctrl+Y`, boutons de la barre d'outils) :
   restaure le code **et** le cadrage ; les séries de curseurs sont groupées.
 - **Autosave** : le code en cours est conservé dans le navigateur et restauré

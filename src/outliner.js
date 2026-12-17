@@ -6,8 +6,12 @@
  * sélectionne (et l'inspecteur s'ouvre), un double-clic cadre dessus.
  */
 
+const ICON_EYE = '<svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true"><path fill="currentColor" d="M8 3C4.2 3 1.2 5.4.1 8c1.1 2.6 4.1 5 7.9 5s6.8-2.4 7.9-5C14.8 5.4 11.8 3 8 3Zm0 8a3 3 0 1 1 0-6 3 3 0 0 1 0 6Zm0-4.6a1.6 1.6 0 1 0 0 3.2 1.6 1.6 0 0 0 0-3.2Z"/></svg>';
+const ICON_EYE_OFF = '<svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true"><path fill="currentColor" d="m1.3 2.2 12.5 12.5-.9.9-2.3-2.3c-.8.2-1.7.4-2.6.4-3.8 0-6.8-2.4-7.9-5 .5-1.2 1.4-2.4 2.6-3.2L.4 3.1l.9-.9Zm3.3 2.5A9 9 0 0 0 2 8c1.1 1.9 3.5 3.8 6 3.8.6 0 1.2-.1 1.7-.3L8.4 9.9A3 3 0 0 1 5.1 6.6L4.6 4.7ZM8 3c3.8 0 6.8 2.4 7.9 5-.5 1.2-1.4 2.4-2.6 3.2l-1-1c.8-.6 1.4-1.4 1.8-2.2-1.1-1.9-3.5-3.8-6.1-3.8-.3 0-.6 0-.9.1l-1-1C6.6 3.1 7.3 3 8 3Z"/></svg>';
+
 export function createOutliner(ctx) {
-  const { listEl, countEl, filterEl, getNames, getColor, getSelected, onSelect, onFocus } = ctx;
+  const { listEl, countEl, filterEl, getNames, getColor, getSelected, onSelect, onFocus,
+          isHidden, onToggleVisible, onIsolate, onShowAll, overlayEl } = ctx;
   if (!listEl) return { sync() {}, bind() {} };
 
   let filter = '';
@@ -19,7 +23,7 @@ export function createOutliner(ctx) {
     btn.setAttribute('role', 'option');
     btn.setAttribute('aria-selected', String(name === getSelected?.()));
     btn.dataset.name = name;
-    btn.title = `Sélectionner « ${name} » · double-clic : cadrer`;
+    btn.title = `Sélectionner « ${name} » · double-clic : cadrer · clic droit : isoler`;
 
     const sw = document.createElement('span');
     sw.className = 'outliner-swatch';
@@ -29,8 +33,33 @@ export function createOutliner(ctx) {
     label.textContent = name;
     btn.append(sw, label);
 
+    // Œil de visibilité : masque la pièce (3D : mailles cachées ; 2D : `del`
+    // dans une session jetable). Clic droit sur la ligne : isolation.
+    if (onToggleVisible) {
+      const hid = !!isHidden?.(name);
+      btn.classList.toggle('is-hidden', hid);
+      const eye = document.createElement('span');
+      eye.className = 'outliner-eye';
+      eye.dataset.action = 'toggle-visible';
+      eye.setAttribute('role', 'button');
+      eye.setAttribute('aria-label', hid ? `Afficher « ${name} »` : `Masquer « ${name} »`);
+      eye.setAttribute('aria-pressed', String(hid));
+      eye.title = hid ? 'Afficher la pièce' : 'Masquer la pièce (H sur la sélection)';
+      eye.innerHTML = hid ? ICON_EYE_OFF : ICON_EYE;
+      eye.addEventListener('click', (e) => {
+        e.stopPropagation();
+        onToggleVisible(name);
+      });
+      btn.append(eye);
+    }
+
     btn.addEventListener('click', () => onSelect?.(name));
     btn.addEventListener('dblclick', () => onFocus?.(name));
+    btn.addEventListener('contextmenu', (e) => {
+      if (!onIsolate) return;
+      e.preventDefault();
+      onIsolate(name);
+    });
     return btn;
   }
 
@@ -64,5 +93,20 @@ export function createOutliner(ctx) {
     sync();
   }
 
-  return { sync, bind };
+  /** Met à jour le bandeau « N masquée(s) · Tout afficher ». */
+  function syncOverlay(info) {
+    if (!overlayEl) return;
+    const n = info?.hidden || 0;
+    if (!n) { overlayEl.hidden = true; return; }
+    overlayEl.hidden = false;
+    overlayEl.innerHTML = `<span>${info.isolated ? 'Isolation' : 'Visibilité'} : ${escapeHtml(info.text)}</span>`
+      + (onShowAll ? '<button type="button" class="outliner-showall" title="Tout afficher (Maj+H)">Tout afficher</button>' : '');
+    overlayEl.querySelector('.outliner-showall')?.addEventListener('click', () => onShowAll?.());
+  }
+
+  function escapeHtml(s) {
+    return String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  }
+
+  return { sync, bind, syncOverlay };
 }

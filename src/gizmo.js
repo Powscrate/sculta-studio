@@ -709,7 +709,8 @@ export function createGizmo(ctx) {
   function sync() {
     const sel = getSelectedPart();
     const wasActive = active;
-    active = !!sel && !!getMesh();
+    // Une pièce masquée n'est pas manipulable : ses poignées disparaissent.
+    active = !!sel && !!getMesh() && !(sel && ctx.isPartHidden?.(sel.name));
     modeBar.hidden = !active;
     hint.hidden = !active;
     overlay.hidden = !active;

@@ -22,6 +22,7 @@ import { createHistory } from './history.js';
 import { createOutliner } from './outliner.js';
 import { createLintPanel } from './lint-ui.js';
 import { createCodeEditor } from './code-editor.js';
+import { createVisibility } from './visibility.js';
 import { readTransform, rotationMatrix } from './transform.js';
 import { findPartAssignments } from './inspector.js';
 import { metersPerUnit, unitsPerMeter, unitFromCode } from './axes.js';
@@ -68,6 +69,7 @@ const dropVeil     = $('drop-veil');
 
 const codeEditor   = $('code-editor');
 // Confort d'écriture (module dédié) : coloration, numéros, Tab/Entrée, erreur.
+let visibility   = null;  // Pièces masquées / isolées (3D : mailles, 2D : `del`)
 let codeUI = createCodeEditor({
   textarea: codeEditor,
   gutter: $('editor-gutter'),
@@ -83,6 +85,8 @@ function setEditorCode(code) {
   codeUI?.clearError();
   codeUI?.sync();
 }
+// Visibilité des pièces : masquer / isoler, en 3D comme en 2D.
+visibility = createVisibility({ onRender: () => onVisibilityChange() });
 const exampleGrid  = $('example-grid');
 const outputJson   = $('output-json');
 const outputSummary= $('output-summary');
@@ -274,7 +278,119 @@ function setConsoleTab(tab) {
 }
 
 function refreshOutliner() {
+  // Les pièces disparues (code modifié) ne doivent pas rester « masquées ».
+  const names = scenePartNames();
+  let pruned = false;
+  if (visibility && visibility.count && names.length) {
+    for (const n of [...visibility.hidden]) if (!names.includes(n)) { visibility.toggle(n); pruned = true; }
+  }
+  if (pruned) { dropRenderSession(); applyVisibility(); }
   outliner?.sync();
+  outliner?.syncOverlay?.({ hidden: visibility?.count || 0, isolated: !!visibility?.isolated, text: visibility?.describe(names) || '' });
+}
+
+// ---------------------------------------------------------------------------
+// Visibilité des pièces (masquer / isoler)
+//
+// 3D : on coupe les mailles Three.js de la pièce. 2D / sans WebGL : le moteur
+// dessine depuis la session ; on évalue le code dans une session JETABLE où
+// les pièces masquées sont supprimées (`del("nom")`), puis on tire les PNG de
+// cette session. La session de travail n'est jamais modifiée par le masquage.
+// ---------------------------------------------------------------------------
+let mvSession = null;       // session de rendu 2D filtrée (null = session complète)
+let mvSessionKey = '';
+
+/** Noms de pièces de la scène courante (mêmes règles que l'outliner). */
+function scenePartNames() {
+  if (currentMesh && lastObsParts.length) return lastObsParts;
+  return inspector?.getParts().map((p) => p.name) || [];
+}
+
+/** Session à utiliser pour le rendu 2D (filtrée si des pièces sont masquées). */
+function renderSession() {
+  if (!visibility?.count) return session;
+  const nameKey = visibility.hidden.size + '|' + [...visibility.hidden].sort().join(',') + '|' + appliedCode;
+  if (mvSession && mvSessionKey === nameKey) return mvSession;
+  // Nouvelle session jetable : code d'origine + `del` des pièces masquées.
+  try {
+    if (mvSession) { try { mvSession.free(); } catch (_) {} }
+    const s = newSession();
+    const src = visibility.effectiveCode(appliedCode);
+    const r = s.eval(src, evalOpts(true));
+    // Une pièce masquée peut être référencée par une autre (contact, booléen) :
+    // si l'évaluation filtrée échoue, on retombe sur la session complète.
+    if (!r || !r.parts || !Object.keys(r.parts).length) throw new Error('rendu filtré vide');
+    mvSession = s;
+    mvSessionKey = nameKey;
+    return mvSession;
+  } catch (err) {
+    console.warn('Rendu 2D filtré indisponible :', err?.message || err);
+    if (mvSession) { try { mvSession.free(); } catch (_) {} }
+    mvSession = null;
+    mvSessionKey = '';
+    return session;
+  }
+}
+
+/** Libère la session de rendu 2D filtrée. */
+function dropRenderSession() {
+  if (mvSession) { try { mvSession.free(); } catch (_) {} }
+  mvSession = null;
+  mvSessionKey = '';
+}
+
+/** Applique l'état de visibilité (3D : mailles ; 2D : nouvelle image). */
+function applyVisibility() {
+  if (currentMesh) {
+    currentMesh.traverse((c) => { if (c.isMesh) c.visible = true; });
+    if (visibility?.count) {
+      for (const name of visibility.hidden) {
+        for (const node of meshNodesOf(name)) node.visible = false;
+      }
+    }
+  }
+  // Une pièce masquée n'est plus manipulable : ni liseré, ni poignées.
+  const sel = inspector?.getSelected();
+  const selHidden = !!(sel && visibility?.isHidden(sel));
+  inspector?.setOutlineVisible?.(!selHidden);
+  gizmo?.sync();
+}
+
+function onVisibilityChange() {
+  dropRenderSession();
+  applyVisibility();
+  refreshOutliner();
+  if (is2D()) renderFallbackPreview(); else renderer?.render(scene, camera);
+  const names = scenePartNames();
+  const text = visibility.describe(names);
+  outliner?.syncOverlay?.({ hidden: visibility.count, isolated: visibility.isolated, text });
+  if (text) setStatus('ready', text);
+  else if (statusMessage) { /* laisser le statut courant */ }
+}
+
+/** Œil de l'outliner : bascule une pièce (sélection + statut). */
+function togglePartVisibility(name) {
+  if (!name) return;
+  const visible = visibility.toggle(name);
+  setStatus('ready', visible ? `Pièce affichée : ${name}` : `Pièce masquée : ${name}`);
+}
+
+/** Raccourci H (masquer la sélection) et Maj+H (tout afficher). */
+function toggleSelectedVisibility() {
+  const name = inspector?.getSelected();
+  if (!name) { if (visibility.count) { visibility.showAll(); setStatus('ready', 'Toutes les pièces sont affichées'); } return; }
+  togglePartVisibility(name);
+}
+
+/** Isolation : la pièce (ou la sélection) seule visible ; second appui = retour. */
+function isolatePart(name) {
+  const names = scenePartNames();
+  if (!names.length) return;
+  const target = name || inspector?.getSelected();
+  if (!target && !visibility.isolated) { setStatus('info', 'Sélectionnez une pièce à isoler'); return; }
+  const on = visibility.isolate(target || names.filter((n) => visibility.isVisible(n)), names);
+  const text = on ? visibility.describe(names) : 'Isolation désactivée';
+  setStatus('ready', text);
 }
 
 function partMaterialColor(name) {
@@ -374,6 +490,7 @@ async function applyHistoryEntry(entry, label) {
       if (session) { session.free(); session = engine.createSession(); }
       appliedCode = '';
       appliedCode = code;
+  dropRenderSession();
       clearPreviewMesh();
       showEmptyOverlay();
       lastObsParts = [];
@@ -716,6 +833,7 @@ async function runCode() {
     // éditeur de code. On mémorise le code ET la vue d'avant l'exécution.
     if (before !== code) rememberState(before, { view: viewBefore });
     appliedCode = code;
+    dropRenderSession();
     history?.breakBurst();
     updateHistoryButtons();
     lastObsParts = obs?.parts ? Object.keys(obs.parts) : [];
@@ -790,6 +908,7 @@ async function applyLiveEdit(code, opts = {}) {
   session = next;
   if (previous) previous.free();
   appliedCode = code;
+  dropRenderSession();
 
   await loadGlbBytes(glb, { keepCamera: opts.keepCamera !== false });
 
@@ -886,6 +1005,7 @@ function loadGlbBytes(bytes, opts = {}) {
         scene.add(currentMesh);
         hideOverlays();
         updateActionStates();
+        applyVisibility();   // les pièces masquées doivent le rester après un rendu
         // En édition temps réel on conserve le cadrage : bouger un curseur ne
         // doit pas faire sauter la caméra à chaque frappe.
         if (opts.keepCamera && camera && controls) {
@@ -1293,7 +1413,9 @@ function releaseImages(root) {
 function engineViewUrl(key, size) {
   const meta = MV_VUES[key] || MV_VUES.iso;
   try {
-    const bytes = session.exportViewPngBytes({ view: meta.engine, size, scene: true });
+    const rs = renderSession();
+    if (!rs) return null;
+    const bytes = rs.exportViewPngBytes({ view: meta.engine, size, scene: true });
     return URL.createObjectURL(new Blob([bytes], { type: 'image/png' }));
   } catch (err) {
     console.warn(`Aperçu « ${meta.label} » indisponible :`, err?.message || err);
@@ -1902,6 +2024,7 @@ async function loadCodeDocument(code, name, embedded = null) {
   docName = name || 'sans-titre';
   setEditorCode(code);
   appliedCode = '';
+  dropRenderSession();
   history?.reset();
   if (inspector) inspector.setSource(code, { keepHistory: false });
   // Le dialecte se déduit du contenu (dans les deux sens) : une affectation
@@ -2221,6 +2344,10 @@ const HELP_GROUPS = [
     ['Alt + glisser (rotation / échelle)', 'Pas de 15° / 0,1'],
     ['Échap', 'Annuler le geste'],
     ['Maj + D', 'Dupliquer la sélection'],
+    ['H', 'Masquer / afficher la pièce sélectionnée'],
+    ['Maj + H', 'Tout afficher'],
+    ['/ (ou clic droit dans l’outliner)', 'Isoler la sélection (rappel : retour à l’état précédent)'],
+    ['Œil de l’outliner', 'Masquer une pièce (3D et planche 2D)'],
     ['Suppr / Retour arrière', 'Supprimer la sélection'],
     ['F2 ou double-clic sur le nom', 'Renommer'],
     ['Clic dans la vue 3D', 'Sélectionner une pièce'],
@@ -2306,6 +2433,13 @@ function bindShortcuts() {
     if (e.key === '?') { e.preventDefault(); openHelpModal(); return; }
     if (e.key === 'F2') { e.preventDefault(); startRenameSelected(); return; }
     if (e.key.toLowerCase() === 'd' && e.shiftKey) { e.preventDefault(); sceneUI?.duplicateSelected(); return; }
+    if (e.key.toLowerCase() === 'h' && !e.altKey) {
+      e.preventDefault();
+      if (e.shiftKey) { visibility.showAll(); setStatus('ready', 'Toutes les pièces sont affichées'); }
+      else toggleSelectedVisibility();
+      return;
+    }
+    if (e.key === '/' && !e.shiftKey) { e.preventDefault(); isolatePart(); return; }
     if ((e.code === 'Digit4' || e.code === 'Numpad4') && e.shiftKey) { e.preventDefault(); toggleView2D(); return; }
     if (e.key === 'Tab') {
       // Tab bascule le mode de transformation comme dans Blender ? Non :
@@ -2629,6 +2763,11 @@ async function main() {
     getSelected: () => inspector.getSelected(),
     onSelect: (name) => inspector.selectPart(name, { highlightOnly: true }),
     onFocus: (name) => { inspector.selectPart(name, { highlightOnly: true }); frameSelection(); },
+    isHidden: (name) => visibility.isHidden(name),
+    onToggleVisible: (name) => togglePartVisibility(name),
+    onIsolate: (name) => isolatePart(name),
+    onShowAll: () => { visibility.showAll(); setStatus('ready', 'Toutes les pièces sont affichées'); },
+    overlayEl: $('outliner-overlay'),
   });
   lintPanel = createLintPanel({
     viewEl: lintView,
@@ -2639,6 +2778,9 @@ async function main() {
 
   // La sélection change → poignées, outliner, panneau.
   inspector.setOnSelectionChange(() => {
+    // Sélectionner une pièce masquée ne doit pas rallumer son liseré.
+    const sel = inspector.getSelected();
+    if (sel && visibility.isHidden(sel)) inspector.setOutlineVisible(false);
     gizmo?.sync();
     refreshOutliner();
   });
@@ -2660,6 +2802,7 @@ async function main() {
       return part ? { name, part } : null;
     },
     getPartNodes: (name) => meshNodesOf(name),
+    isPartHidden: (name) => !!visibility?.isHidden(name),
     getCode: () => codeEditor.value,
     codeEditor,
     getUnit: () => unit,
