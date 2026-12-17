@@ -1,0 +1,151 @@
+units("mm")
+
+# ==================================================================
+#  RENAULT 4L  (carrosserie complete, sans texte ni enseigne)
+#  Beige ivoire, calandre + losange, phares ronds, galerie de toit,
+#  pare-chocs chromes a butoirs, drapeau malgache sur la porte.
+#  Unites : mm.  Repere : Z vers le haut, +X = avant du vehicule.
+# ==================================================================
+
+# -------- dimensions generales --------
+# longueur 3660 / largeur 1520 / hauteur 1550 (roues comprises)
+
+# =============== 1. COQUE =========================================
+# profil longitudinal dans le plan (x, z)
+prof = [(1818,286),(1826,352),(1832,470),(1830,596),(1822,688),(1806,762),(1774,796),(1702,822),(1610,842),(1502,858),(1382,870),(1262,880),(1152,888),(1088,894),(1046,962),(996,1028),(944,1100),(890,1178),(836,1256),(786,1330),(740,1398),(700,1452),(676,1480),(658,1496),(600,1504),(480,1512),(320,1518),(140,1522),(-60,1524),(-280,1524),(-420,1518),(-560,1506),(-700,1488),(-840,1464),(-960,1436),(-1066,1400),(-1160,1356),(-1240,1304),(-1308,1244),(-1398,1184),(-1470,1102),(-1524,1010),(-1562,910),(-1590,800),(-1610,684),(-1622,566),(-1628,448),(-1626,378),(-1600,320),(-1540,286),(-1450,268),(-1320,258),(-1150,252),(-950,248),(-720,246),(-460,246),(-180,246),(120,248),(420,252),(760,258),(1080,264),(1380,272),(1600,280),(1740,286)]
+
+# coupe transversale dans le plan (z, demi-largeur)
+sec = [(246,-520),(246,520),(252,596),(262,652),(278,694),(300,722),(328,740),(362,750),(400,756),(440,759),(482,760),(524,760),(566,759),(608,757),(648,754),(686,751),(718,747),(744,742),(768,736),(796,728),(816,722),(900,700),(984,678),(1068,658),(1152,640),(1236,624),(1320,612),(1400,602),(1462,594),(1512,584),(1540,572),(1546,556),(1546,500),(1546,420),(1546,340),(1546,260),(1546,180),(1546,100),(1546,20),(1546,-60),(1546,-140),(1546,-220),(1546,-300),(1546,-380),(1546,-460),(1546,-520),(1540,-556),(1512,-572),(1462,-584),(1400,-602),(1320,-612),(1236,-624),(1152,-640),(1068,-658),(984,-678),(900,-700),(816,-722),(796,-728),(768,-736),(744,-742),(718,-747),(686,-751),(648,-754),(608,-757),(566,-759),(524,-760),(482,-760),(440,-759),(400,-756),(362,-750),(328,-740),(300,-722),(278,-694),(262,-652),(252,-596),(246,-520)]
+
+_axe_long = extrude2d(prof, -830, 830) | rot(90, 0, 0)
+_axe_cross = extrude2d(sec, -2400, 2400) | rot(0, -90, 0)
+
+# passages de roues (cylindres traversants)
+_pa_av = cyl(368, 1760, segs=72) | rot(90, 0, 0) | move(1128, 0, 268)
+_pa_ar = cyl(368, 1760, segs=72) | rot(90, 0, 0) | move(-1276, 0, 268)
+
+_coque = _axe_long | intersect(_axe_cross) | cut(_pa_av) | cut(_pa_ar)
+
+# =============== 2. OUVERTURES (vitrages) =========================
+# baie de portiere avant
+_baie_av = [(1024,1016),(1002,1406),(566,1412),(566,1016)]
+# baie de portiere arriere
+_baie_ar = [(530,1016),(530,1412),(-280,1408),(-280,1016)]
+# custode arriere
+_baie_cu = [(-324,1016),(-324,1404),(-786,1398),(-902,1312),(-954,1196),(-964,1082),(-946,1016)]
+
+_c_av_r = extrude2d(_baie_av,  520,  830) | rot(90,0,0)
+_c_av_l = extrude2d(_baie_av, -830, -520) | rot(90,0,0)
+_c_ar_r = extrude2d(_baie_ar,  520,  830) | rot(90,0,0)
+_c_ar_l = extrude2d(_baie_ar, -830, -520) | rot(90,0,0)
+_c_cu_r = extrude2d(_baie_cu,  520,  830) | rot(90,0,0)
+_c_cu_l = extrude2d(_baie_cu, -830, -520) | rot(90,0,0)
+
+# pare-brise : lame parallele a la pente du profil
+_pb_f = extrude2d([(1030,1012),(727,1440),(457,1440),(760,1012)], -730, 730) | rot(90,0,0)
+# lunette arriere
+_la_f = extrude2d([(-1033,1418),(-1258,1284),(-988,1284),(-763,1418)], -700, 700) | rot(90,0,0)
+
+car = _coque
+  | cut(_c_av_r) | cut(_c_av_l) | cut(_c_ar_r) | cut(_c_ar_l)
+  | cut(_c_cu_r) | cut(_c_cu_l) | cut(_pb_f) | cut(_la_f)
+  | flat()
+  | mat("carrosserie", color=(0.878,0.842,0.727), roughness=0.42)
+
+# =============== 3b. INTERIEUR (visible a travers les baies) =====
+# volume sombre contenu dans la cavite (les parois sont a |y| ~ 655 a hauteur
+# des vitres, il faut donc rester en dessous)
+interieur = box(1900, 1230, 400) | move(-30, 0, 1208) | flat()
+  | mat("interieur", color=(0.085,0.095,0.105), roughness=0.90)
+
+# =============== 4. ROUES ========================================
+def pneu(x, y)  = cyl(286, 158, segs=48) | rot(90,0,0) | move(x, y, 286) | mat("pneu", color=(0.055,0.055,0.058), roughness=0.94)
+def jante(x, y) = cyl(190, 152, segs=40) | rot(90,0,0) | move(x, y, 286) | mat("jante", color=(0.720,0.725,0.730), metallic=0.40, roughness=0.44)
+def moyeu(x, y) = cyl(64, 162, segs=24)  | rot(90,0,0) | move(x, y, 286) | mat("moyeu", color=(0.520,0.522,0.530), metallic=0.65, roughness=0.32)
+
+roue_av_d = pneu(1128, 700)
+roue_av_g = pneu(1128, -700)
+roue_ar_d = pneu(-1276, 700)
+roue_ar_g = pneu(-1276, -700)
+jante_av_d = jante(1128, 704)
+jante_av_g = jante(1128, -704)
+jante_ar_d = jante(-1276, 704)
+jante_ar_g = jante(-1276, -704)
+moyeu_av_d = moyeu(1128, 708)
+moyeu_av_g = moyeu(1128, -708)
+moyeu_ar_d = moyeu(-1276, 708)
+moyeu_ar_g = moyeu(-1276, -708)
+
+# =============== 5. FACE AVANT ===================================
+# cadre chromé de calandre
+cadre = box(56, 1010, 292) | move(1806, 0, 706) | mat("chrome", color=(0.800,0.802,0.808), metallic=0.90, roughness=0.20)
+# grille noire
+grille = box(30, 916, 226) | move(1830, 0, 706) | mat("noir", color=(0.050,0.050,0.054), roughness=0.66)
+# losange Renault
+losange = box(24, 128, 128) | rot(45,0,0) | move(1846, 0, 706) | mat("chrome", color=(0.850,0.852,0.858), metallic=0.92, roughness=0.16)
+# phares ronds
+phare_d = cyl(98, 44, segs=32) | rot(0,90,0) | move(1824, 348, 712) | mat("optique", color=(0.930,0.940,0.950), roughness=0.06, metallic=0.12)
+phare_g = cyl(98, 44, segs=32) | rot(0,90,0) | move(1824, -348, 712) | mat("optique", color=(0.930,0.940,0.950), roughness=0.06, metallic=0.12)
+# entourages chromes
+cercl_d = cyl(112, 20, segs=32) | rot(0,90,0) | move(1810, 348, 712) | mat("chrome", color=(0.800,0.802,0.808), metallic=0.90, roughness=0.20)
+cercl_g = cyl(112, 20, segs=32) | rot(0,90,0) | move(1810, -348, 712) | mat("chrome", color=(0.800,0.802,0.808), metallic=0.90, roughness=0.20)
+# clignotants
+clig_d = box(26, 78, 46) | move(1826, 430, 632) | mat("clignotant", color=(0.930,0.470,0.110), roughness=0.34, emissive=(0.85,0.32,0.04), emissive_strength=0.40)
+clig_g = box(26, 78, 46) | move(1826, -430, 632) | mat("clignotant", color=(0.930,0.470,0.110), roughness=0.34, emissive=(0.85,0.32,0.04), emissive_strength=0.40)
+# pare-chocs avant
+parechoc_av = box(84, 1210, 78) | move(1842, 0, 468) | mat("chrome", color=(0.800,0.802,0.808), metallic=0.90, roughness=0.24)
+# butoirs
+butoir_d = box(92, 58, 216) | move(1856, 306, 474) | mat("noir", color=(0.050,0.050,0.054), roughness=0.64)
+butoir_g = box(92, 58, 216) | move(1856, -306, 474) | mat("noir", color=(0.050,0.050,0.054), roughness=0.64)
+# support de plaque (jaune)
+plaque = box(16, 424, 118) | move(1844, 0, 366) | mat("plaque", color=(0.975,0.760,0.045), roughness=0.40)
+
+# =============== 6. FACE ARRIERE =================================
+feu_d = box(24, 78, 196) | move(-1636, 476, 800) | mat("feu", color=(0.700,0.060,0.060), roughness=0.28, emissive=(0.55,0.02,0.02), emissive_strength=0.35)
+feu_g = box(24, 78, 196) | move(-1636, -476, 800) | mat("feu", color=(0.700,0.060,0.060), roughness=0.28, emissive=(0.55,0.02,0.02), emissive_strength=0.35)
+od_d = box(24, 78, 86) | move(-1636, 476, 664) | mat("clignotant", color=(0.930,0.470,0.110), roughness=0.36)
+od_g = box(24, 78, 86) | move(-1636, -476, 664) | mat("clignotant", color=(0.930,0.470,0.110), roughness=0.36)
+parechoc_ar = box(80, 1190, 76) | move(-1672, 0, 452) | mat("chrome", color=(0.800,0.802,0.808), metallic=0.90, roughness=0.24)
+
+# =============== 8. GALERIE DE TOIT ==============================
+gal_barre_av = box(24, 1250, 24) | move(300, 0, 1546) | mat("galerie", color=(0.640,0.644,0.652), metallic=0.82, roughness=0.30)
+gal_barre_ar = box(24, 1250, 24) | move(-1060, 0, 1546) | mat("galerie", color=(0.640,0.644,0.652), metallic=0.82, roughness=0.30)
+gal_long_d = box(1390, 20, 20) | move(-380, 626, 1540) | mat("galerie", color=(0.640,0.644,0.652), metallic=0.82, roughness=0.30)
+gal_long_g = box(1390, 20, 20) | move(-380, -626, 1540) | mat("galerie", color=(0.640,0.644,0.652), metallic=0.82, roughness=0.30)
+gal_trav1 = box(18, 1252, 18) | move(-740, 0, 1542) | mat("galerie", color=(0.640,0.644,0.652), metallic=0.82, roughness=0.30)
+gal_trav2 = box(18, 1252, 18) | move(-20, 0, 1542) | mat("galerie", color=(0.640,0.644,0.652), metallic=0.82, roughness=0.30)
+gal_pied1_d = box(30, 30, 66) | move(300, 626, 1500) | mat("galerie", color=(0.640,0.644,0.652), metallic=0.82, roughness=0.30)
+gal_pied1_g = box(30, 30, 66) | move(300, -626, 1500) | mat("galerie", color=(0.640,0.644,0.652), metallic=0.82, roughness=0.30)
+gal_pied2_d = box(30, 30, 66) | move(-1060, 626, 1500) | mat("galerie", color=(0.640,0.644,0.652), metallic=0.82, roughness=0.30)
+gal_pied2_g = box(30, 30, 66) | move(-1060, -626, 1500) | mat("galerie", color=(0.640,0.644,0.652), metallic=0.82, roughness=0.30)
+
+# =============== 9. ANTENNE ======================================
+antenne = cyl(7, 640, segs=10) | move(-500, 610, 1770) | mat("antenne", color=(0.100,0.100,0.110), roughness=0.40, metallic=0.55)
+
+# =============== 10. RETROVISEURS ================================
+def retroviseur(y) = box(36, 76, 94) | move(890, y, 1172) | mat("noir", color=(0.050,0.050,0.054), roughness=0.60)
+def bras_retro(y) = box(30, 78, 26) | move(898, y, 1168) | mat("noir", color=(0.050,0.050,0.054), roughness=0.60)
+retro_d = retroviseur(710)
+retro_g = retroviseur(-710)
+bras_d = bras_retro(664)
+bras_g = bras_retro(-664)
+
+# =============== 11. POIGNEES, ESSUIE-GLACES, AERATION ============
+def poignee(x, y) = box(104, 20, 24) | move(x, y, 1218) | mat("chrome", color=(0.800,0.802,0.808), metallic=0.90, roughness=0.24)
+poignee_av_d = poignee(720, 656)
+poignee_av_g = poignee(720, -656)
+poignee_ar_d = poignee(80, 656)
+poignee_ar_g = poignee(80, -656)
+
+def essuie(y, a) = box(24, 400, 14) | rot(a,0,0) | move(946, y, 1206) | mat("noir", color=(0.090,0.090,0.100), roughness=0.52)
+essuie_1 = essuie(196, 40)
+essuie_2 = essuie(-186, 40)
+
+aeration_d = box(126, 14, 156) | move(-676, 706, 862) | mat("noir", color=(0.050,0.050,0.054), roughness=0.66)
+aeration_g = box(126, 14, 156) | move(-676, -706, 862) | mat("noir", color=(0.050,0.050,0.054), roughness=0.66)
+
+
+# =============== 13. DRAPEAU MALGACHE (porte arriere) ============
+drap_blanc = box(14, 44, 152) | move(340, 664, 1068) | mat("blanc", color=(0.930,0.932,0.928), roughness=0.44)
+drap_orange = box(14, 44, 152) | move(340, 620, 1068) | mat("orange", color=(0.930,0.400,0.080), roughness=0.44)
+drap_vert = box(14, 44, 152) | move(340, 576, 1068) | mat("vert", color=(0.045,0.470,0.230), roughness=0.44)

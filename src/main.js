@@ -30,6 +30,7 @@ import { createView2D } from './view2d.js';
 import { createExports, EXPORT_MIME } from './exports.js';
 import { createFiles } from './files.js';
 import { createHelpUI } from './help-ui.js';
+import { createPaletteCommands } from './palette-commands.js';
 import { EXAMPLES } from './help-content.js';
 import { buildShareUrl, decodeCodeFromHash, clearShareHash, SHARE_WARN_LEN } from './share-link.js';
 import { readTransform, rotationMatrix } from './transform.js';
@@ -847,9 +848,12 @@ function evaluateInSandbox(code) {
   try {
     const { obs, relaxed } = evalScene(scratch, code);
     const glb = scratch.exportSceneBytes('glb');
-    return { obs, glb, relaxed };
-  } finally {
+    // La session sandbox est déjà évaluée : runCode la réutilise comme session
+    // de travail (une seule évaluation au lieu de deux, ≈ 130 ms gagnés).
+    return { obs, glb, relaxed, sess: scratch };
+  } catch (err) {
     scratch.free();
+    throw err;
   }
 }
 
@@ -869,14 +873,14 @@ async function runCode() {
   const viewBefore = captureView();   // cadrage d'AVANT l'exécution (avant recadrage)
   try {
     // 1) Évaluation + export GLB de la scène COMPLÈTE (toutes les pièces nommées)
-    const { obs, glb, relaxed } = evaluateInSandbox(code);
+    const { obs, glb, relaxed, sess } = evaluateInSandbox(code);
     lastRelaxed = relaxed;
 
-    // 2) La scène est valide : on recrée la session de travail à partir du code
-    //    (état toujours cohérent, aucun résidu de l'exécution précédente).
+    // 2) La scène est valide : la session sandbox (déjà évaluée) devient la
+    //    session de travail — aucun résidu de l'exécution précédente, et pas
+    //    de seconde évaluation.
     if (session) session.free();
-    session = newSession();
-    evalScene(session, code);
+    session = sess;
 
     // 3) Aperçu Three.js + sortie
     await loadGlbBytes(glb);
@@ -1763,74 +1767,34 @@ async function loadDemoModel() {
   }
 }
 
-/**
- * Catalogue de la palette de commandes (Ctrl+K). On le reconstruit à chaque
- * ouverture : les pièces et l'état de sélection sont donc toujours à jour.
- */
-function buildPaletteCommands() {
-  const cmds = [];
-  const add = (group, icon, label, run, hint = '', keywords = '') => cmds.push({ group, icon, label, run, hint, keywords });
-  const selected = inspector?.getSelected?.() || null;
+// ---------------------------------------------------------------------------
+// Palette de commandes — catalogue dans src/palette-commands.js
+// ---------------------------------------------------------------------------
+let paletteApi = null;
 
-  add('Exécution', '▶', 'Exécuter le code', () => runCode(), 'Ctrl+Entrée', 'run execute evaluer');
-  add('Exécution', '✧', 'Analyser l’assemblage (contrôle)', () => { setConsoleTab('lint'); lintPanel?.refresh(true); }, 'lint');
-  add('Fichier', '⌂', 'Ouvrir un fichier .sculta…', () => fileOpen?.click(), 'Ctrl+O', 'open charger');
-  add('Fichier', '⤓', 'Enregistrer (.sculta)', () => saveScultaFile(), 'Ctrl+S', 'save');
-  add('Fichier', '⧉', 'Copier un lien partageable du modèle', () => shareCurrentModel(), 'share url lien', 'partager partage share url link lien');
-  add('Fichier', '⇪', 'Importer un maillage (GLB/OBJ/STL)…', () => $('file-import')?.click(), 'load import');
-  add('Fichier', '⌫', 'Vider l’éditeur', () => { setEditorCode(''); codeEditor.focus(); docDirty(true); }, 'clear');
-  add('Fichier', '◈', 'Charger la démo : Renault 4L taxi', () => loadDemoModel(), 'demo exemple renault 4l', 'demo renault vehicule');
-  add('Fichier', '⊗', 'Réinitialiser la session', () => resetSession(), 'reset');
-  add('Édition', '↩', 'Annuler', () => undo(), 'Ctrl+Z', 'undo');
-  add('Édition', '↪', 'Rétablir', () => redo(), 'Ctrl+Y', 'redo');
-  add('Édition', '⧉', 'Copier la sortie', () => $('btn-copy-output')?.click(), 'clipboard');
-  add('Vues', '⊞', 'Basculer 3D temps réel ⇄ planche 2D', () => toggleView2D(), 'Maj+4', '2d 3d multivues');
-  add('Vues', '◈', 'Perspective ⇄ orthographique', () => (is2D() ? toggleMultiViewMode() : viewNav?.toggleProjection()), '5', 'ortho persp');
-  add('Vues', '⤢', 'Ajuster tout le modèle', () => fitCameraToMesh(), 'Origine');
-  if (selected) add('Vues', '⌕', `Cadrer « ${selected} »`, () => frameSelection(), 'point', 'frame focus');
-  add('Vues', '↻', 'Rotation automatique', () => btnOrbit?.click(), 'orbit');
-  add('Vues', '⋔', 'Fil de fer', () => btnWireframe?.click(), 'wireframe');
-  add('Vues', '☀', 'Panneau d’éclairage', () => lightPanel?.toggle?.(), 'light lumiere');
-  add('Vues', '☀', `Thème : ${theme?.label || 'auto'} (changer)`, () => { const m = theme.cycle(); setStatus('ready', `Thème : ${theme.label}`); }, 'dark light clair sombre');
-
-  // Pièces : sélection, cadrage, visibilité, isolation
-  for (const name of scenePartNames()) {
-    add('Pièces', '◈', `Sélectionner « ${name} »`, () => inspector.selectPart(name, { highlightOnly: true }));
-    add('Pièces', '◎', `Cadrer « ${name} »`, () => { inspector.selectPart(name, { highlightOnly: true }); frameSelection(); });
-    add('Pièces', '◉', `${visibility.isHidden(name) ? 'Afficher' : 'Masquer'} « ${name} »`, () => togglePartVisibility(name), 'hide show visibilite');
-    add('Pièces', '◎', `Isoler « ${name} »`, () => isolatePart(name), 'solo');
-  }
-  if (visibility.count) add('Pièces', '◉', 'Tout afficher (Maj+H)', () => { visibility.showAll(); setStatus('ready', 'Toutes les pièces sont affichées'); });
-
-  // Exports de la scène
-  for (const [fmt, label] of [['glb', 'GLB'], ['stl', 'STL'], ['step', 'STEP'], ['obj', 'OBJ'], ['3mf', '3MF'], ['svg', 'Plan SVG'], ['png-quad', 'PNG studio (4 vues)'], ['png-view', 'PNG vue courante']]) {
-    add('Exporter', '⤓', `Exporter la scène — ${label}`, () => exportFormat(fmt), fmt, 'export download');
-  }
-  if (selected) {
-    for (const [fmt, label] of [['stl', 'STL'], ['step', 'STEP'], ['glb', 'GLB'], ['obj', 'OBJ']]) {
-      add('Exporter', '⤓', `Exporter « ${selected} » — ${label}`, () => exportFormat(`part-${fmt}`), fmt, 'piece partie part');
-    }
-  }
-
-  // Exemples
-  for (const ex of EXAMPLES) {
-    add('Exemples', '✦', `Insérer l’exemple « ${ex.title} »`, () => insertExample(ex), ex.desc, 'exemple');
-  }
-
-  add('Aide', '?', 'Aide et raccourcis clavier', () => openHelpModal(), '?', 'help raccourci');
-  add('Aide', '▤', 'Référence du langage (Spéc)', () => btnSpec?.click(), 'spec langage');
-  return cmds;
-}
-
-/** Charge un exemple dans l'éditeur (comme la grille d'exemples) puis l'exécute. */
-function insertExample(ex) {
-  setEditorCode(ex.code);
-  codeEditor.focus();
-  docDirty(true);
-  if (engine) runCode();
-}
+function buildPaletteCommands() { return paletteApi?.buildPaletteCommands() || []; }
+function insertExample(ex) { return paletteApi?.insertExample(ex); }
 
 function initPalette() {
+  paletteApi = createPaletteCommands({
+    getInspector: () => inspector,
+    getLintPanel: () => lintPanel,
+    getFileOpen: () => fileOpen,
+    getCodeEditor: () => codeEditor,
+    getEngine: () => engine,
+    getViewNav: () => viewNav,
+    getBtnOrbit: () => btnOrbit,
+    getBtnWireframe: () => btnWireframe,
+    getLightPanel: () => lightPanel,
+    getTheme: () => theme,
+    getVisibility: () => visibility,
+    getBtnSpec: () => btnSpec,
+    setConsoleTab, setEditorCode, docDirty, runCode, saveScultaFile,
+    shareCurrentModel, loadDemoModel, resetSession, undo, redo,
+    toggleView2D, is2D, toggleMultiViewMode, fitCameraToMesh, frameSelection,
+    scenePartNames, togglePartVisibility, isolatePart, exportFormat,
+    openHelpModal, setStatus,
+  });
   palette = createCommandPalette({
     getCommands: () => buildPaletteCommands(),
   });

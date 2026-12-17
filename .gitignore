@@ -23,8 +23,9 @@ dist-ssr
 *.sln
 *.sw?
 
-# Répertoires de travail / vérification locaux
+# Répertoires de travail locaux (.verify/ est versionné : contrôles statiques)
 .r4/
-.verify/
-shots/
+/shots/
 *.sculta
+
+/.verify/shots/

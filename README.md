@@ -276,9 +276,16 @@ même effet en cm et en mm.
 sculta-studio/
 ├── index.html               # Structure de l'interface (barre d'outils, panneaux, vues)
 ├── public/
-│   └── favicon.svg          # Le WASM vient du paquet npm sculta-3d (bundlé par Vite)
+│   ├── favicon.svg
+│   └── renault4l-taxi.sculta # Démo accessible depuis la palette
 ├── src/
-│   ├── main.js              # App UI ↔ moteur : édition, éval, exports/imports, doc, statut
+│   ├── main.js              # Câblage de l’interface, sessions et aperçu 3D
+│   ├── view2d.js            # Planche 2D et cache PNG par session de rendu
+│   ├── files.js             # Documents, brouillon et maillages embarqués
+│   ├── exports.js           # Exports de la scène et des pièces
+│   ├── help-content.js      # Exemples et contenu de l’aide
+│   ├── help-ui.js           # Interface d’aide et grille d’exemples
+│   ├── palette-commands.js  # Catalogue dynamique des commandes
 │   ├── style.css            # Thème complet de l'application
 │   ├── view-nav.js          # Gizmo de vue, vues 1/3/7, ortho/persp, animation caméra
 │   ├── history.js           # Historique undo/redo (code + caméra, fusion des rafales)
@@ -330,13 +337,15 @@ sculta-studio/
   butoirs ;
 - dimensions réelles (3 660 × 1 520 × 1 550 mm), repère Z-haut, +X = avant.
 
-Ouvrez-le, exécutez, puis modifiez un paramètre à l'inspecteur pour voir
+Chargez-le depuis la palette (`Ctrl+K`, cherchez « Renault »), ou ouvrez le
+fichier et exécutez-le. Modifiez ensuite un paramètre à l'inspecteur pour voir
 la mécanique d'édition en action.
 
 ---
 
 ## Développement
 
+- **Vérifications** : `npm run verify` (contrôles statiques), puis `npm run build`.
 - **Stack** : Vite 8, Three.js 0.187, `sculta-3d` 0.4.6 (WASM).
 - Le bundle dépasse volontairement 500 kB minifiés (three.js + chargeur GLTF) :
   `chunkSizeWarningLimit: 900` dans `vite.config.js` évite le faux avertissement.

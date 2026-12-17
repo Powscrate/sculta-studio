@@ -17,6 +17,12 @@ export function createView2D(ctx) {
   let mvMode = 'grid';
   let mvSingleView = null;
   let mvgSeq = 0;
+  // Cache des PNG 2D déjà rendus (Blob masqué), par session de rendu + vue +
+  // taille : basculer grille ⇄ unique ou redimensionner ne re-rend plus le
+  // moteur. La session change à chaque exécution / changement de visibilité,
+  // donc l'identité de l'objet suffit comme clé d'invalidation.
+  let mvCacheSession = null;
+  const mvCache = new Map();
 
   /** L'aperçu 2D est-il actif ? (WebGL absent OU bascule manuelle 3D→2D.) */
   function is2D() {
@@ -251,7 +257,28 @@ export function createView2D(ctx) {
     }
   }
 
-  /** Rend une vue du moteur en PNG → Blob URL (null si le moteur échoue). */
+  /** Rend une vue du moteur en PNG (Blob masqué, mis en cache). */
+  async function getViewBlob(key, size) {
+    const meta = MV_VUES[key] || MV_VUES.iso;
+    let rs = null;
+    try { rs = ctx.renderSession(); } catch (_) { rs = null; }
+    if (!rs) return null;
+    if (mvCacheSession !== rs) { mvCache.clear(); mvCacheSession = rs; }
+    const ck = `${key}|${size}`;
+    if (mvCache.has(ck)) return mvCache.get(ck);
+    let blob = null;
+    try {
+      const bytes = rs.exportViewPngBytes({ view: meta.engine, size, scene: true });
+      blob = await maskEngineLabel(new Blob([bytes], { type: 'image/png' }), key, size);
+    } catch (err) {
+      console.warn(`Aperçu « ${meta.label} » indisponible :`, err?.message || err);
+      blob = null;
+    }
+    mvCache.set(ck, blob);
+    return blob;
+  }
+
+  /** Ancien nom conservé : rend une vue en Blob URL (non utilisée par le cache). */
   function engineViewUrl(key, size) {
     const meta = MV_VUES[key] || MV_VUES.iso;
     try {
@@ -269,8 +296,10 @@ export function createView2D(ctx) {
   // (px 8..45 × 8..17, quelle que soit la taille demandée) : on l'efface au fond
   // près pour afficher nos propres pastilles françaises (Face, Droite…).
   const MV_LABEL_W = { right: 45, front: 45, left: 37, back: 37, top: 29, iso: 29 };
-  async function maskEngineLabel(url, key, size) {
+  async function maskEngineLabel(blob, key, size) {
+    let url = null;
     try {
+      url = URL.createObjectURL(blob);
       const img = new Image();
       img.src = url;
       await img.decode();
@@ -282,12 +311,12 @@ export function createView2D(ctx) {
       const bg = ctx.getImageData(size - 3, 10, 1, 1).data;   // même ligne = même fond
       ctx.fillStyle = `rgb(${bg[0]},${bg[1]},${bg[2]})`;
       ctx.fillRect(0, 0, w, 24);
-      const blob = await new Promise((res) => c.toBlob(res, 'image/png'));
-      if (!blob) return url;
-      URL.revokeObjectURL(url);
-      return URL.createObjectURL(blob);
+      const out = await new Promise((res) => c.toBlob(res, 'image/png'));
+      return out || blob;
     } catch (_) {
-      return url;   // pas de 2D canvas : le libellé anglais reste visible
+      return blob;   // pas de 2D canvas : le libellé anglais reste visible
+    } finally {
+      if (url) URL.revokeObjectURL(url);
     }
   }
 
@@ -388,13 +417,10 @@ export function createView2D(ctx) {
       frame.hidden = false;
       const key = MV_VUES[mvSingleView] ? mvSingleView : 'iso';
       const meta = MV_VUES[key];
-      const raw = engineViewUrl(key, MV_SINGLE_SIZE);
-      if (!raw) return;
-      if (token !== mvgSeq) { URL.revokeObjectURL(raw); return; }
       frame.classList.toggle('flip', !!meta.flip);
-      maskEngineLabel(raw, key, MV_SINGLE_SIZE).then((url) => {
-        if (token !== mvgSeq) { URL.revokeObjectURL(url); return; }
-        setImageUrl(img, url, meta.flip);
+      getViewBlob(key, MV_SINGLE_SIZE).then((blob) => {
+        if (token !== mvgSeq || !blob) return;
+        setImageUrl(img, URL.createObjectURL(blob), meta.flip);
       });
       const tag = document.getElementById('fb-tag');
       if (tag) {
@@ -416,14 +442,10 @@ export function createView2D(ctx) {
       if (token !== mvgSeq) return;                       // rendu remplacé
       if (i >= MV_ORDER.length) return;
       const key = MV_ORDER[i++];
-      const raw = engineViewUrl(key, MV_TILE_SIZE);
-      if (token !== mvgSeq) { if (raw) URL.revokeObjectURL(raw); return; }
+      const blob = await getViewBlob(key, MV_TILE_SIZE);
+      if (token !== mvgSeq) return;
       const cell = cells.get(key);
-      if (raw && cell) {
-        const url = await maskEngineLabel(raw, key, MV_TILE_SIZE);
-        if (token !== mvgSeq) { URL.revokeObjectURL(url); return; }
-        setCellImage(cell, url, MV_VUES[key].flip);
-      }
+      if (blob && cell) setCellImage(cell, URL.createObjectURL(blob), MV_VUES[key].flip);
       requestAnimationFrame(step);                        // laisse peindre l'UI
     };
     step();
@@ -438,6 +460,7 @@ export function createView2D(ctx) {
     setMultiViewMode, toggleMultiViewMode, layoutMultiView,
     scheduleFallbackRender, renderFallbackPreview,
     invalidate: () => { mvgSeq++; },
+    clearCache: () => { mvCache.clear(); mvCacheSession = null; },
     onViewChange: (name) => {
       if (!is2D()) return;
       if (MV_VUES[name]) { mvMode = 'single'; mvSingleView = name; syncMultiViewBar(); }
